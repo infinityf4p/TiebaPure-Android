@@ -1,8 +1,12 @@
 package dev.infinityf4p.tiebapure
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import android.util.Log
+import androidx.core.content.edit
 import dev.infinityf4p.tiebapure.core.data.AccountCredentialVault
+import dev.infinityf4p.tiebapure.core.data.AppSettings
 import dev.infinityf4p.tiebapure.core.data.AppSettingsStore
 import dev.infinityf4p.tiebapure.core.data.NetworkAccountMutationRepository
 import dev.infinityf4p.tiebapure.core.data.NetworkAccountRepository
@@ -21,14 +25,16 @@ import dev.infinityf4p.tiebapure.core.network.TiebaRequestBuilder
 import dev.infinityf4p.tiebapure.core.network.TiebaTransport
 import dev.infinityf4p.tiebapure.feature.account.clearBaiduWebSession
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,7 +48,7 @@ class AppContainer(context: Context) {
     val currentSettings = settings.values.stateIn(
         scope = applicationScope,
         started = SharingStarted.Eagerly,
-        initialValue = dev.infinityf4p.tiebapure.core.data.AppSettings(),
+        initialValue = AppSettings(),
     )
     val database = TiebaPureDatabase.getInstance(appContext)
     val readerFonts = AppReaderFontStore(appContext)
@@ -127,7 +133,7 @@ class AppContainer(context: Context) {
         private set
 
     init {
-        applicationScope.launch {
+        launchMaintenance("reader fonts") {
             readerFonts.load()
             val persisted = settings.values.first()
             val selected = persisted.reading.fontFamily
@@ -135,18 +141,23 @@ class AppContainer(context: Context) {
                 settings.setReadingPreferences(persisted.reading.copy(fontFamily = ReaderFontFamily.System))
             }
         }
-        applicationScope.launch { composerRepository.repairStorage() }
-        applicationScope.launch { savedThreads.repairStorage() }
+        launchMaintenance("drafts") { composerRepository.repairStorage() }
+        launchMaintenance("saved threads") { savedThreads.repairStorage() }
         applicationScope.launch {
-            combine(account, currentSettings) { activeAccount, activeSettings ->
-                activeAccount?.sessionIdentity() to activeSettings.autoSignEnabled
+            collectAutomaticSign(account, currentSettings) { settingsAccountActions.signAutomaticallyIfNeeded(it) }
+        }
+    }
+
+    private fun launchMaintenance(name: String, task: suspend () -> Unit) {
+        applicationScope.launch {
+            try {
+                task()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // An optional repair must not crash the process or expose private filenames.
+                Log.w("TiebaPure", "Startup maintenance failed for $name (${failure.javaClass.simpleName})")
             }
-                .distinctUntilChanged()
-                .collect { (session, enabled) ->
-                    if (session != null && enabled) {
-                        runCatching { settingsAccountActions.signAutomaticallyIfNeeded() }
-                    }
-                }
         }
     }
 
@@ -190,11 +201,7 @@ class AppContainer(context: Context) {
 
     private fun deviceProfile(context: Context): TiebaDeviceProfile {
         val preferences = context.getSharedPreferences("installation", Context.MODE_PRIVATE)
-        val clientId = preferences.getString(CLIENT_ID_KEY, null)
-            ?.takeIf(String::isNotBlank)
-            ?: UUID.randomUUID().toString().also {
-                check(preferences.edit().putString(CLIENT_ID_KEY, it).commit())
-            }
+        val clientId = installationClientId(preferences)
         val metrics = context.resources.displayMetrics
         return TiebaDeviceProfile(
             clientId = clientId,
@@ -206,8 +213,31 @@ class AppContainer(context: Context) {
             screenDensity = metrics.density.toDouble().coerceAtLeast(0.1),
         )
     }
+}
 
-    private companion object {
-        const val CLIENT_ID_KEY = "tieba_client_id_v1"
+private const val CLIENT_ID_KEY = "tieba_client_id_v1"
+
+internal fun installationClientId(preferences: SharedPreferences): String =
+    (preferences.all[CLIENT_ID_KEY] as? String)?.takeIf(String::isNotBlank)
+        ?: UUID.randomUUID().toString().also { id -> preferences.edit { putString(CLIENT_ID_KEY, id) } }
+
+internal suspend fun collectAutomaticSign(
+    account: StateFlow<Account?>,
+    settings: StateFlow<AppSettings>,
+    sign: suspend (Account) -> Unit,
+) {
+    combine(account, settings) { activeAccount, activeSettings ->
+        activeAccount?.takeIf { activeSettings.autoSignEnabled }
     }
+        .distinctUntilChangedBy { it?.sessionIdentity() }
+        .collectLatest { current ->
+            if (current == null) return@collectLatest
+            try {
+                sign(current)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Do not retry automatically. The manual action reports per-forum errors.
+            }
+        }
 }

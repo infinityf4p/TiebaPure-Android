@@ -140,21 +140,24 @@ class AppSettingsAccountActions(
 ) : SettingsAccountActions {
     private val signMutex = Mutex()
 
-    override suspend fun signAllFollowedForums(): String = signMutex.withLock {
-        val activeAccount = requireCurrentAccount(account)
-        runSign(activeAccount).message
+    override suspend fun signAllFollowedForums(): String {
+        val expected = requireCurrentAccount(account)
+        return signMutex.withLock {
+            ensureCurrentSession(account, expected)
+            runSign(expected)
+        }
     }
 
-    suspend fun signAutomaticallyIfNeeded(): String? = signMutex.withLock {
-        val activeAccount = account.value ?: return@withLock null
-        if (automaticSignStore.hasCompletedToday(activeAccount.id)) return@withLock null
-        runSign(activeAccount).message
+    suspend fun signAutomaticallyIfNeeded(expected: Account): String? = signMutex.withLock {
+        ensureCurrentSession(account, expected)
+        if (automaticSignStore.hasCompletedToday(expected.id)) return@withLock null
+        runSign(expected)
     }
 
-    private suspend fun runSign(activeAccount: Account): SignRunResult {
+    private suspend fun runSign(activeAccount: Account): String {
         val forums = accountRepository.followedForums(activeAccount)
         ensureCurrentSession(account, activeAccount)
-        if (forums.isEmpty()) return SignRunResult("暂无已关注的贴吧。", completed = false)
+        if (forums.isEmpty()) return "暂无已关注的贴吧。"
 
         var succeeded = 0
         var alreadySigned = 0
@@ -186,16 +189,16 @@ class AppSettingsAccountActions(
         ensureCurrentSession(account, activeAccount)
         val completed = failedForumNames.isEmpty() && outcomeUnknownForumNames.isEmpty() &&
             succeeded + alreadySigned > 0
-        if (completed) automaticSignStore.markCompletedToday(activeAccount.id)
-        return SignRunResult(
-            message = forumSignRunMessage(
-                succeeded = succeeded,
-                alreadySigned = alreadySigned,
-                failedForumNames = failedForumNames,
-                outcomeUnknownForumNames = outcomeUnknownForumNames,
-            ),
-            completed = completed,
+        val message = forumSignRunMessage(
+            succeeded = succeeded,
+            alreadySigned = alreadySigned,
+            failedForumNames = failedForumNames,
+            outcomeUnknownForumNames = outcomeUnknownForumNames,
         )
+        if (completed && !withContext(Dispatchers.IO) { automaticSignStore.markCompletedToday(activeAccount.id) }) {
+            return message + "\n今日签到记录未能保存到本机。"
+        }
+        return message
     }
 
     override suspend fun logOut() {
@@ -203,8 +206,6 @@ class AppSettingsAccountActions(
         // under its own lock, including rollback on cancellation.
         onLogout(requireCurrentAccount(account))
     }
-
-    private data class SignRunResult(val message: String, val completed: Boolean)
 
     private companion object {
         const val SIGN_REQUEST_SPACING_MILLISECONDS = 350L
@@ -241,17 +242,15 @@ class AutomaticSignStore(
 
     @Synchronized
     fun hasCompletedToday(accountId: String): Boolean =
-        accountId.isNotBlank() && preferences.getString(accountKey(accountId), null) ==
+        accountId.isNotBlank() && preferences.all[accountKey(accountId)] ==
             automaticSignCompletionMarker(nowEpochMilliseconds())
 
     @Synchronized
-    fun markCompletedToday(accountId: String) {
+    fun markCompletedToday(accountId: String): Boolean {
         require(accountId.isNotBlank())
-        check(
-            preferences.edit()
-                .putString(accountKey(accountId), automaticSignCompletionMarker(nowEpochMilliseconds()))
-                .commit(),
-        )
+        return preferences.edit()
+            .putString(accountKey(accountId), automaticSignCompletionMarker(nowEpochMilliseconds()))
+            .commit()
     }
 
     private fun accountKey(accountId: String): String = "completed-day-${accountId.sha256()}"
