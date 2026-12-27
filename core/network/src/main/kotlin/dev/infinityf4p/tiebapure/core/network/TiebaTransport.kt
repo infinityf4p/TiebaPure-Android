@@ -50,7 +50,16 @@ class TiebaTransport(
     }
 }
 
-private suspend fun Call.awaitBytes(): ByteArray = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitBytes(): ByteArray = try {
+    readResponse()
+} catch (error: TiebaNetworkException) {
+    throw error
+} catch (error: IOException) {
+    // writeBytes still checks dispatch and marks ambiguous writes as outcome unknown.
+    throw TiebaNetworkException.Connection(error)
+}
+
+private suspend fun Call.readResponse(): ByteArray = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {

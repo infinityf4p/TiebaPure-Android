@@ -1,6 +1,5 @@
 package dev.infinityf4p.tiebapure.core.network
 
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.CookieJar
 import okhttp3.Call
@@ -92,7 +91,7 @@ class StrictRedirectInterceptor(
             val destination = request.url.resolve(location)
             if (destination == null || !TiebaRedirectPolicy.allows(request.method, destination)) {
                 response.close()
-                throw TiebaNetworkException.UnsafeRedirect(destination?.toString())
+                throw TiebaNetworkException.UnsafeRedirect()
             }
             if (redirectCount >= maximumRedirects) {
                 response.close()
@@ -159,13 +158,9 @@ internal class LimitedResponseBody(
     override fun source(): BufferedSource = limitedSource
 }
 
-fun Response.requireSuccess(maximumErrorPreviewBytes: Long = 4_096): Response {
+fun Response.requireSuccess(): Response {
     if (isSuccessful) return this
-    val preview = try {
-        body.source().peek().readUtf8(maximumErrorPreviewBytes)
-    } catch (_: IOException) {
-        ""
-    }
+    // A failed response can contain credentials or account data. Only the status is needed.
     close()
-    throw TiebaNetworkException.HttpStatus(code, preview)
+    throw TiebaNetworkException.HttpStatus(code)
 }

@@ -1,16 +1,27 @@
 package dev.infinityf4p.tiebapure.core.network
 
+import dev.infinityf4p.tiebapure.core.model.MutationOutcomeUnknown
 import dev.infinityf4p.tiebapure.core.model.SubmissionVerificationChallenge
 import java.io.IOException
-import dev.infinityf4p.tiebapure.core.model.MutationOutcomeUnknown
+import java.io.InterruptedIOException
+import javax.net.ssl.SSLException
 
 sealed class TiebaNetworkException(message: String, cause: Throwable? = null) : IOException(message, cause) {
     class InvalidRequest(message: String) : TiebaNetworkException(message)
-    class UnsafeRedirect(val destination: String?) : TiebaNetworkException("Refused unsafe redirect to $destination")
-    class TooManyRedirects(val limit: Int) : TiebaNetworkException("Exceeded $limit redirects")
-    class ResponseTooLarge(val limitBytes: Long) : TiebaNetworkException("Response exceeds $limitBytes bytes")
-    class HttpStatus(val code: Int, val bodyPreview: String) : TiebaNetworkException("HTTP $code")
-    class Decode(cause: Throwable) : TiebaNetworkException("Unable to decode server response", cause)
+    class UnsafeRedirect : TiebaNetworkException("已阻止不安全的网页跳转。")
+    class TooManyRedirects(val limit: Int) : TiebaNetworkException("网页跳转次数过多。")
+    class ResponseTooLarge(val limitBytes: Long) : TiebaNetworkException("收到的数据过大，无法加载。")
+    class HttpStatus(val code: Int) : TiebaNetworkException("服务器返回错误（HTTP $code）。")
+    class Decode(cause: Throwable) : TiebaNetworkException("无法读取贴吧返回的数据。", cause)
+
+    class Connection(cause: IOException) : TiebaNetworkException(
+        when (cause) {
+            is SSLException -> "未能建立安全连接，请稍后重试。"
+            is InterruptedIOException -> "连接超时，请稍后重试。"
+            else -> "无法连接贴吧，请检查网络后重试。"
+        },
+        cause,
+    )
 }
 
 sealed class TiebaApiException(message: String) : IOException(message) {
