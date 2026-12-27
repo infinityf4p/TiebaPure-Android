@@ -88,6 +88,7 @@ data class SavedThreadMetadata(
     @ColumnInfo(name = "new_reply_count") val newReplyCount: Int,
     @ColumnInfo(name = "last_checked_at_ms") val lastCheckedAtMilliseconds: Long?,
     @ColumnInfo(name = "snapshot_byte_count") val snapshotByteCount: Long,
+    @ColumnInfo(name = "metadata_version") val metadataVersion: Int,
 )
 
 @Entity(
