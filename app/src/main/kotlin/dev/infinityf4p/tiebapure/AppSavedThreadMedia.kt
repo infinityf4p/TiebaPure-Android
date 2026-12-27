@@ -98,7 +98,7 @@ internal class SavedThreadMediaTransaction(
 class AppSavedThreadMediaStore(context: Context) {
     private val appContext = context.applicationContext
     private val root = File(appContext.filesDir, "saved-thread-media")
-    private val imageLoader = OriginalImageLoader(appContext)
+    private val imageLoader = OriginalImageLoader.shared(appContext)
     private val videoDownloader = SecureVideoDownloadClient(appContext)
     private val voiceDownloader = SecureVoiceAudioDownloadClient(appContext)
     private val activeStagingLock = Any()

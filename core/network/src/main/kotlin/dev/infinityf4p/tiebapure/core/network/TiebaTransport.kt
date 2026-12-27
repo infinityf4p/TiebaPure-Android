@@ -53,8 +53,8 @@ class TiebaTransport(
 private suspend fun Call.awaitBytes(): ByteArray = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
-        override fun onFailure(call: Call, error: IOException) {
-            if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+        override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWith(Result.failure(e))
         }
 
         override fun onResponse(call: Call, response: Response) {

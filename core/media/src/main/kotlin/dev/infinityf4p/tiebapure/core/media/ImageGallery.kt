@@ -128,7 +128,7 @@ fun ImageGallery(
     if (images.isEmpty()) return
     val safeInitialPage = ImageGalleryPolicy.clampedPage(initialPage, images.size)
     val context = LocalContext.current.applicationContext
-    val loader = remember(context) { OriginalImageLoader(context) }
+    val loader = remember(context) { OriginalImageLoader.shared(context) }
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = safeInitialPage) { images.size }
     val originalStates = remember(images) { mutableStateMapOf<Int, OriginalImageState>() }
@@ -245,6 +245,7 @@ fun ImageGallery(
             ) { page ->
                 val image = images[page]
                 ZoomableImage(
+                    loader = loader,
                     model = originalFiles[page] ?: ImageGalleryPolicy.previewUrl(image),
                     imageAspectRatio = image.aspectRatio.toFloat(),
                     contentDescription = "图片 ${page + 1}/${images.size}",
@@ -565,6 +566,7 @@ private fun SaveImageButton(
 
 @Composable
 private fun ZoomableImage(
+    loader: OriginalImageLoader,
     model: Any?,
     imageAspectRatio: Float,
     contentDescription: String,
@@ -573,8 +575,6 @@ private fun ZoomableImage(
     onScaleChanged: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current.applicationContext
-    val loader = remember(context) { OriginalImageLoader(context) }
     val scope = rememberCoroutineScope()
     val currentOnScaleChanged by rememberUpdatedState(onScaleChanged)
     val currentOnDismiss by rememberUpdatedState(onDismiss)

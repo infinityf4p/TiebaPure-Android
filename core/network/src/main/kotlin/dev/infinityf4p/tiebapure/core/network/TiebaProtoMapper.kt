@@ -165,7 +165,7 @@ object TiebaProtoMapper {
             location = firstNonBlankOrNull(proto.ipAddress, proto.ip, fallback.ipAddress),
             intro = firstNonBlank(proto.displayIntro, proto.intro),
             backgroundUrl = TiebaRemoteUrl.normalize(proto.bgPic),
-            agreeCount = maxOf(proto.totalAgreeNum.toInt(), proto.agreeNum),
+            agreeCount = maxOf(proto.totalAgreeNum, proto.agreeNum),
             followingCount = proto.concernNum.coerceAtLeast(0),
             followerCount = proto.fansNum.coerceAtLeast(0),
             threadCount = proto.threadNum.coerceAtLeast(0),
@@ -257,8 +257,8 @@ object TiebaProtoMapper {
         val richTitle = blocks(item.richTitleList).joinToString("") { plainText(it) }
         val authorName = firstNonBlank(item.nameShow, item.userName, item.userId.takeIf { it != 0L }?.let { "用户$it" }.orEmpty())
         return ThreadSummary(
-            id = item.threadId.toLong(),
-            forumId = item.forumId.takeIf { it != 0L }?.toLong(),
+            id = item.threadId,
+            forumId = item.forumId.takeIf { it != 0L },
             title = firstNonBlank(item.title, richTitle),
             author = UserSummary(
                 id = item.userId,

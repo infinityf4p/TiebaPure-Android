@@ -83,6 +83,19 @@ internal class SecureMediaDownloader(
         .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
+    private var lastCleanupMillis = 0L
+
+    @Synchronized
+    internal fun prepareDirectory(): File {
+        val root = preparePrivateDirectory(directory)
+        val now = System.currentTimeMillis()
+        if (now - lastCleanupMillis !in 0L until TimeUnit.HOURS.toMillis(1)) {
+            removeExpiredTemporaryFiles(root)
+            lastCleanupMillis = now
+        }
+        return root
+    }
+
     suspend fun download(
         sourceUrl: String,
         onProgress: (Float) -> Unit = {},
@@ -95,8 +108,7 @@ internal class SecureMediaDownloader(
         }
         if (!allowed) throw MediaDownloadException("Unsupported media URL")
 
-        val privateDirectory = preparePrivateDirectory(directory)
-        removeExpiredTemporaryFiles(privateDirectory)
+        val privateDirectory = prepareDirectory()
         val suffix = when (kind) {
             RemoteMediaKind.Image -> ".image"
             RemoteMediaKind.Emoticon -> ".png"
@@ -370,7 +382,7 @@ internal object MediaFileSignatures {
 }
 
 private fun preparePrivateDirectory(directory: File): File {
-    check(directory.isDirectory || directory.mkdirs()) { "Unable to prepare private media directory" }
+    check(directory.isDirectory || directory.mkdirs() || directory.isDirectory) { "Unable to prepare private media directory" }
     val canonical = directory.canonicalFile
     check(canonical.isDirectory) { "Private media directory is unavailable" }
     return canonical

@@ -8,6 +8,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -175,6 +177,80 @@ class SecureMediaDownloaderTest {
         }
 
         assertNoFiles(fixture.videoDirectory)
+    }
+
+    @Test
+    fun simultaneousAvatarAndViewerRequestsShareOneDownloadAndValidateCacheHits() = withFixture { fixture ->
+        val directory = fixture.newDirectory("shared-images")
+        val loader = OriginalImageLoader(directory, fixture.client)
+        val url = "https://tiebapic.baidu.com/shared.png"
+        // Keep a second response available for the deliberately corrupted cache.
+        repeat(8) {
+            fixture.server.enqueue(
+                MockResponse.Builder()
+                    .addHeader("Content-Type", "image/png")
+                    .body(Buffer().write(pngPayload()))
+                    .bodyDelay(80, TimeUnit.MILLISECONDS)
+                    .build(),
+            )
+        }
+        val files = runBlocking {
+            List(8) { async { loader.load(url) } }.awaitAll()
+        }
+        assertEquals(1, fixture.server.requestCount)
+        assertEquals(1, files.distinct().size)
+        assertTrue(files.all { it.readBytes().contentEquals(pngPayload()) })
+        var terminalProgress = 0f
+        runBlocking { loader.load(url) { terminalProgress = it } }
+        assertEquals(1f, terminalProgress)
+        assertEquals(1, fixture.server.requestCount)
+
+        files.first().writeText("unreadable")
+        val repaired = runBlocking { loader.load(url) }
+        assertTrue(repaired.readBytes().contentEquals(pngPayload()))
+        assertEquals(2, fixture.server.requestCount)
+        assertEquals(listOf(repaired), directory.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun cancellingAnImageWaiterKeepsTheCurrentRequestAndAllowsLaterRetries() = withFixture { fixture ->
+        val directory = fixture.newDirectory("cancel-image-waiter")
+        val loader = OriginalImageLoader(directory, fixture.client)
+        val url = "https://tiebapic.baidu.com/test.png"
+        fixture.server.enqueue(MockResponse.Builder().code(500).build())
+        fixture.server.enqueue(
+            MockResponse.Builder()
+                .addHeader("Content-Type", "image/png")
+                .body(Buffer().write(pngPayload()))
+                .bodyDelay(300, TimeUnit.MILLISECONDS)
+                .build(),
+        )
+        runBlocking {
+            assertFailsWith<MediaDownloadException> { loader.load(url) }
+            assertNoFiles(directory)
+            val owner = async(kotlinx.coroutines.Dispatchers.IO) { loader.load(url) }
+            check(fixture.server.takeRequest(5, TimeUnit.SECONDS) != null)
+            check(fixture.server.takeRequest(5, TimeUnit.SECONDS) != null)
+            val waiter = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { loader.load(url) }
+            waiter.cancelAndJoin()
+            assertTrue(owner.await().isFile)
+            assertTrue(loader.load(url).isFile)
+        }
+        assertEquals(2, fixture.server.requestCount)
+    }
+
+    @Test
+    fun pruningPreservesActiveDownloadsAndCurrentImage() = withFixture { fixture ->
+        val root = fixture.newDirectory("pruning")
+        val active = File(root, "TiebaPure-partial.image").apply { writeBytes(ByteArray(1024)) }
+        val older = File(root, "older").apply { writeBytes(ByteArray(5)); setLastModified(1000L) }
+        val recent = File(root, "recent").apply { writeBytes(ByteArray(5)) }
+        val current = File(root, "current").apply { writeBytes(ByteArray(3)); setLastModified(500L) }
+        pruneMediaCache(root, maximumBytes = 8, preserving = current)
+        assertFalse(older.exists())
+        assertTrue(recent.exists())
+        assertTrue(current.exists())
+        assertTrue(active.exists())
     }
 
     @Test
