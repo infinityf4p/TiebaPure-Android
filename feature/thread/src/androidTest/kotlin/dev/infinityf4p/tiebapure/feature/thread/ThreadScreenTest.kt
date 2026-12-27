@@ -1,10 +1,14 @@
 package dev.infinityf4p.tiebapure.feature.thread
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertAll
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -12,6 +16,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
@@ -74,6 +81,40 @@ class ThreadScreenTest {
             .assertAll(hasClickAction().not())
         composeRule.onAllNodesWithText("北京", substring = true)
             .assertCountEquals(4)
+    }
+
+    @Test
+    fun unnumberedRepliesCanReachTheLastChildAfterAShortFirstPage() {
+        val children = (1..35).map { subpost((4_000 - it).toULong()).copy(floor = 0) }
+        val parent = replyPost(9uL, 9, children.take(4), subpostCount = 35)
+        val loaded = mutableStateOf(false)
+        composeRule.setContent {
+            TiebaPureTheme {
+                val nested = SubpostUiState(
+                    parent = parent,
+                    items = if (loaded.value) children else children.take(29),
+                    currentPage = if (loaded.value) 2 else 1,
+                    hasMore = !loaded.value,
+                    isLoading = false,
+                )
+                TestThreadScreen(
+                    state = threadState(posts = listOf(parent), subposts = nested),
+                    onLoadMoreSubposts = { loaded.value = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("9楼的回复（35条）").assertIsDisplayed()
+        val list = composeRule.onNode(
+            hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("thread-content")).not(),
+        )
+        // Expand the initially half-height sheet before jumping to its end.
+        list.performTouchInput { swipeUp() }
+        list.performScrollToKey("nested-footer")
+        composeRule.onNodeWithText("加载更多回复").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(true, loaded.value) }
+        list.performScrollToKey("nested-footer")
+        composeRule.onNodeWithTag("thread-subpost-body-3965", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("加载更多回复").assertDoesNotExist()
     }
 
     @Test
@@ -321,6 +362,7 @@ private fun TestThreadScreen(
     onOpenReplySettings: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     onOpenSubposts: (Post) -> Unit = {},
+    onLoadMoreSubposts: () -> Unit = {},
 ) {
     ThreadScreen(
         state = state,
@@ -340,7 +382,7 @@ private fun TestThreadScreen(
         onSave = onSave,
         onOpenSubposts = onOpenSubposts,
         onCloseSubposts = {},
-        onLoadMoreSubposts = {},
+        onLoadMoreSubposts = onLoadMoreSubposts,
         onRetrySubposts = {},
         onToggleThreadLike = {},
         onTogglePostLike = {},

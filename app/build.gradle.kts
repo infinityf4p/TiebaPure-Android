@@ -99,6 +99,17 @@ kotlin {
     jvmToolchain(17)
 }
 
+// The public smoke test is opt-in. Never reuse a skipped offline result
+// when the caller asks to check the live reader, or vice versa.
+val runAnonymousLiveSmoke = providers.environmentVariable("RUN_ANONYMOUS_LIVE_SMOKE").orNull == "1"
+tasks.withType<Test>().configureEach {
+    inputs.property("runAnonymousLiveSmoke", runAnonymousLiveSmoke)
+    if (runAnonymousLiveSmoke) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("The response comes from a live forum") { true }
+    }
+}
+
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:network"))
