@@ -45,13 +45,13 @@ class DefaultTiebaAccountService(
             TiebaAccountJsonMapper.clientLogin(transport.text(TiebaAuthRequestFactory.login(
                 credentials.bduss, credentials.stoken, credentials.baiduId, requestBuilder, clock.now(),
             )))
-        }
+        }.getOrNull()?.takeIf { it.canSupplyIdentity }
         val nickname = runCatchingPreservingCancellation {
             TiebaAccountJsonMapper.nickname(transport.text(TiebaAuthRequestFactory.initNickname(
                 credentials.bduss, credentials.stoken, credentials.baiduId, requestBuilder, clock.now(),
             )))
         }
-        login.getOrNull()?.let { client ->
+        login?.let { client ->
             if (client.uid.isNotBlank() && client.tbs.isNotBlank()) {
                 val displayName = nickname.getOrNull().orEmpty().ifBlank { client.name }.ifBlank { client.uid }
                 return Account(
@@ -75,8 +75,8 @@ class DefaultTiebaAccountService(
         val web = TiebaAccountJsonMapper.webIdentity(
             transport.text(TiebaAuthRequestFactory.webMyInfo(provisional, requestBuilder)),
         )
-        val tbs = login.getOrNull()?.tbs?.trim().orEmpty().ifBlank { web.tbs.trim() }
-        if (web.isLogin == false || web.uid.isBlank() || tbs.isBlank()) {
+        val tbs = login?.tbs?.trim().orEmpty().ifBlank { web.tbs.trim() }
+        if (web.code != 0 || web.isLogin == false || (web.uid.toLongOrNull() ?: 0L) <= 0 || tbs.isBlank()) {
             throw TiebaAuthenticationException.MissingAccountInfo
         }
         val name = web.name.ifBlank { web.displayName }.ifBlank { web.uid }
@@ -139,38 +139,37 @@ class DefaultTiebaAccountService(
         )
 
     override suspend fun refreshedClientTbs(account: Account, allowsStoredFallback: Boolean): String {
-        var clientFailure: Throwable? = null
-        try {
+        val clientFailure = try {
             val response = TiebaAccountJsonMapper.clientLogin(transport.text(TiebaAuthRequestFactory.login(
                 account.bduss, account.stoken, account.baiduId, requestBuilder, clock.now(),
             )))
-            val code = response.code ?: 0
-            if (code == 0 && response.tbs.isNotBlank()) return response.tbs.trim()
-            TiebaResponseValidator.validate(code, response.message)
-            clientFailure = TiebaMutationException.MissingTbs
+            TiebaResponseValidator.validate(response.code ?: 0, response.message)
+            if (response.canSupplyIdentity && response.tbs.isNotBlank()) return response.tbs.trim()
+            TiebaMutationException.MissingTbs
         } catch (error: CancellationException) {
             throw error
-        } catch (error: Throwable) {
-            clientFailure = error
+        } catch (error: Exception) {
+            error
         }
 
-        var webFailure: Throwable? = null
-        try {
+        val webFailure = try {
             val web = TiebaAccountJsonMapper.webIdentity(
                 transport.text(TiebaAuthRequestFactory.webMyInfo(account, requestBuilder)),
             )
             if (web.isLogin == false) throw TiebaApiException.SessionExpired(4, "网页登录状态已失效")
+            TiebaResponseValidator.validate(web.code, web.message)
             if (web.tbs.isNotBlank()) return web.tbs.trim()
+            TiebaMutationException.MissingTbs
         } catch (error: CancellationException) {
             throw error
         } catch (error: TiebaApiException.SessionExpired) {
             throw error
-        } catch (error: Throwable) {
-            webFailure = error
+        } catch (error: Exception) {
+            error
         }
 
         if (allowsStoredFallback && account.tbs.isNotBlank()) return account.tbs.trim()
-        throw clientFailure ?: webFailure ?: TiebaMutationException.MissingTbs
+        throw if (clientFailure == TiebaMutationException.MissingTbs) webFailure else clientFailure
     }
 
     override suspend fun strictlyRefreshedWebTbs(account: Account): String = TiebaAccountJsonMapper.webTbs(

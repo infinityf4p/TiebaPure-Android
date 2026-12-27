@@ -36,9 +36,15 @@ internal object TiebaAccountJsonMapper {
         val tbs: String,
         val code: Int?,
         val message: String,
-    )
+    ) {
+        // A successful token-only response can be paired with a verified web identity.
+        val canSupplyIdentity: Boolean
+            get() = (code ?: 0) == 0 && (uid.isEmpty() || (uid.toLongOrNull() ?: 0L) > 0)
+    }
 
     data class WebIdentity(
+        val code: Int,
+        val message: String,
         val uid: String,
         val name: String,
         val displayName: String,
@@ -51,11 +57,11 @@ internal object TiebaAccountJsonMapper {
         val root = root(payload)
         val user = root.obj("user")
         return ClientLogin(
-            uid = user?.string("id").orEmpty(),
+            uid = user?.string("id").orEmpty().trim(),
             name = user?.string("name").orEmpty(),
             portrait = TiebaRemoteUrl.portrait(user?.string("portrait")),
             tbs = root.obj("anti")?.string("tbs").orEmpty(),
-            code = root.intOrNull("error_code"),
+            code = if ("error_code" in root) root.requiredInt("error_code") else null,
             message = root.string("error_msg"),
         )
     }
@@ -65,14 +71,19 @@ internal object TiebaAccountJsonMapper {
     }.orEmpty()
 
     fun webIdentity(payload: String): WebIdentity {
-        val data = root(payload).obj("data") ?: JsonObject(emptyMap())
+        val status = root(payload)
+        val data = status.obj("data") ?: JsonObject(emptyMap())
         return WebIdentity(
-            uid = firstNonBlank(data.string("uid"), data.string("id")),
+            code = if ("no" in status) status.requiredInt("no") else 0,
+            message = status.string("error"),
+            uid = firstNonBlank(data.string("uid"), data.string("id")).trim(),
             name = firstNonBlank(data.string("name"), data.string("name_show")),
             displayName = firstNonBlank(data.string("name_show"), data.string("name")),
             portrait = TiebaRemoteUrl.portrait(firstNonBlank(data.string("portrait"), data.string("portrait_url"))),
             tbs = firstNonBlank(data.string("tbs"), data.string("itb_tbs")),
-            isLogin = data.boolOrNull("is_login"),
+            isLogin = if ("is_login" in data) {
+                data.boolOrNull("is_login") ?: throw TiebaAuthenticationException.MissingAccountInfo
+            } else null,
         )
     }
 
@@ -290,7 +301,7 @@ internal object TiebaAccountJsonMapper {
     private fun JsonObject.array(key: String) = get(key) as? JsonArray ?: JsonArray(emptyList())
     private fun JsonArray.objects() = mapNotNull { it as? JsonObject }
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
-    private fun JsonObject.intOrNull(key: String) = string(key).toIntOrNull()
+    private fun JsonObject.intOrNull(key: String) = string(key).trim().toIntOrNull()
     private fun JsonObject.requiredInt(key: String) = intOrNull(key)
         ?: throw TiebaNetworkException.Decode(IllegalArgumentException("Missing numeric $key"))
     private fun JsonObject.int(key: String) = intOrNull(key) ?: 0
@@ -298,7 +309,7 @@ internal object TiebaAccountJsonMapper {
     private fun JsonObject.boolOrNull(key: String): Boolean? {
         val primitive = get(key) as? JsonPrimitive ?: return null
         primitive.booleanOrNull?.let { return it }
-        return when (primitive.contentOrNull?.lowercase()) { "1", "true" -> true; "0", "false" -> false; else -> null }
+        return when (primitive.contentOrNull?.trim()?.lowercase()) { "1", "true" -> true; "0", "false" -> false; else -> null }
     }
     private fun consistentCode(root: JsonObject, keys: List<String>): Int? {
         val values = keys.mapNotNull { key -> root.intOrNull(key) }.distinct()

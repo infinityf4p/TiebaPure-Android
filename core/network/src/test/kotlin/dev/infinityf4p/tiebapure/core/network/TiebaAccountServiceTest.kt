@@ -91,6 +91,73 @@ class TiebaAccountServiceTest {
     }
 
     @Test
+    fun successfulTokenOnlyResponseRemainsUsableWithVerifiedWebIdentity() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().body("""{"error_code":"0","anti":{"tbs":" client "}}""").build())
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"no":"0","data":{"uid":"84","is_login":true,"tbs":"web"}}""",
+        ).build())
+        val account = runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+        assertEquals("84", account.uid)
+        assertEquals("client", account.tbs)
+    }
+
+    @Test
+    fun rejectedClientPayloadCannotSupplyIdentityOrFallbackToken() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        for (payload in listOf(
+            """{"error_code":110001,"user":{"id":42},"anti":{"tbs":"stale"}}""",
+            """{"error_code":"invalid","user":{"id":42},"anti":{"tbs":"stale"}}""",
+            """{"error_code":0,"user":{"id":"0"},"anti":{"tbs":"stale"}}""",
+        )) {
+            server.enqueue(MockResponse.Builder().body(payload).build())
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body(
+                """{"no":"0","data":{"uid":"84","tbs":" fresh ","is_login":"1"}}""",
+            ).build())
+            val account = runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+            assertEquals("84", account.uid)
+            assertEquals("fresh", account.tbs)
+        }
+    }
+
+    @Test
+    fun webIdentityRequiresAUsableUserAndNoExplicitFailure() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        for (payload in listOf(
+            """{"no":4,"data":{"uid":"42","tbs":"stale","is_login":true}}""",
+            """{"no":0,"data":{"uid":"42","tbs":"stale","is_login":"false "}}""",
+            """{"no":0,"data":{"uid":"-1","tbs":"stale","is_login":true}}""",
+        )) {
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body(payload).build())
+            assertFailsWith<TiebaAuthenticationException.MissingAccountInfo> {
+                runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+            }
+        }
+    }
+
+    @Test
+    fun confirmedWebSessionCanRecoverARejectedClientButLogoutAlwaysStopsRefresh() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        val clientResponse = """{"error_code":110001,"anti":{"tbs":"stale"}}"""
+        server.enqueue(MockResponse.Builder().body(clientResponse).build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"data":{"is_login":true,"tbs":"fresh"}}""",
+        ).build())
+        assertEquals("fresh", runBlocking { service.refreshedClientTbs(testAccount()) })
+        server.enqueue(MockResponse.Builder().body(clientResponse).build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"data":{"is_login":" false ","tbs":"stale"}}""",
+        ).build())
+        assertFailsWith<TiebaApiException.SessionExpired> {
+            runBlocking { service.refreshedClientTbs(testAccount()) }
+        }
+    }
+
+    @Test
     fun unsafeCookieIsRejectedBeforeNetwork() = withServer { server, client ->
         val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
 
