@@ -441,7 +441,8 @@ fun ThreadScreen(
                     items(items = state.posts, key = { "post-${it.id}" }) { post ->
                         val metadataPlacement = threadPostMetadataPlacement(
                             isMainPost = false,
-                            hasPreviewSubposts = post.previewSubposts.isNotEmpty(),
+                            hasPreviewSubposts = post.previewSubposts.isNotEmpty() ||
+                                (capabilities.alwaysShowSubpostOpenAction && post.subpostCount > 0),
                         )
                         ReaderCard(
                             cornerRadius = 0.dp,

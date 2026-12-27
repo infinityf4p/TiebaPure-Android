@@ -6,12 +6,32 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import okio.ByteString.Companion.decodeHex
 import tieba.MediaOuterClass.Media
+import tieba.PageOuterClass.Page
+import tieba.PostOuterClass.Post
+import tieba.SubPostListOuterClass.SubPostList
+import tieba.pbFloor.PbFloorResponseOuterClass.PbFloorResponse
+import tieba.pbFloor.PbFloorResponseOuterClass.PbFloorResponseData
 import tieba.PbContentOuterClass.PbContent
 import tieba.ThreadInfoOuterClass.ThreadInfo
 import tieba.UserOuterClass.User
 import tieba.pbPage.PbPageResponseOuterClass.PbPageResponse
 
 class TiebaProtoMapperTest {
+    @Test
+    fun subpostsRespectReportedPagesEvenIfFirstPageIsShortAndHasMoreIsZero() {
+        val page = Page.newBuilder().setPageSize(30).setCurrentPage(1).setTotalPage(2)
+        val data = PbFloorResponseData.newBuilder().setPost(Post.newBuilder().setId(100))
+        repeat(29) { data.addSubpostList(SubPostList.newBuilder().setId(it + 1L)) }
+        fun mapped(requested: Int) = TiebaProtoMapper.subposts(
+            PbFloorResponse.newBuilder().setData(data.setPage(page)).build(), 7, requested,
+        )
+        assertEquals(29, mapped(1).subposts.size)
+        assertTrue(mapped(1).hasMore)
+        page.clearCurrentPage()
+        assertEquals(2, mapped(2).currentPage)
+        assertEquals(false, mapped(2).hasMore)
+    }
+
     @Test
     fun resolvesStructuredAndSplitRepliesWithoutGuessingAmbiguousNames() {
         fun user(id: Long, name: String, display: String) =

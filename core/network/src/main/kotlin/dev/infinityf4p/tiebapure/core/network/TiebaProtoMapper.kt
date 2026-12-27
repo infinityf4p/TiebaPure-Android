@@ -112,13 +112,19 @@ object TiebaProtoMapper {
             if (data.post.hasAuthor() && data.post.author.id > 0) put(data.post.author.id, data.post.author)
         }
         val threadId = data.thread.id.takeIf { it > 0 } ?: requestedThreadId
+        val current = maxOf(requestedPage, data.page.currentPage)
+        val hasMore = when {
+            data.page.totalPage > 0 -> current < data.page.totalPage
+            data.page.hasMore != 0 -> true
+            else -> data.subpostListCount >= (data.page.pageSize.takeIf { it > 0 } ?: 10)
+        }
         val authors = ReplyAuthors(users)
         return SubpostPage(
             parentPost = post(data.post, authors, threadId),
             subposts = data.subpostListList.map { subpost(it, authors) },
-            currentPage = data.page.currentPage.takeIf { it > 0 } ?: requestedPage,
+            currentPage = current,
             totalPage = data.page.totalPage,
-            hasMore = data.page.currentPage < data.page.totalPage || data.page.hasMore != 0,
+            hasMore = hasMore && current < Int.MAX_VALUE,
         )
     }
 

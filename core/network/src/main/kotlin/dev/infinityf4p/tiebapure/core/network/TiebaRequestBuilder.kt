@@ -13,6 +13,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 enum class TiebaClientVersion(val value: String) {
     V12("12.52.1.0"),
     V22("22.5.1.0"),
+    // Older thread readers receive literal [图片] instead of nested media.
+    ThreadRead("22.12.1.0"),
     Mini("7.2.0.0"),
 }
 

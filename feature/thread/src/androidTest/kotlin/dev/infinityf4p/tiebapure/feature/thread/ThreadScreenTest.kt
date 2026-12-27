@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
 import dev.infinityf4p.tiebapure.core.model.Forum
+import dev.infinityf4p.tiebapure.core.model.ImageContent
 import dev.infinityf4p.tiebapure.core.model.Post
 import dev.infinityf4p.tiebapure.core.model.Subpost
 import dev.infinityf4p.tiebapure.core.model.ThreadPage
@@ -207,6 +208,30 @@ class ThreadScreenTest {
             .assertHeightIsEqualTo(48.dp)
         composeRule.onNodeWithTag("thread-subpost-open-all-visual", useUnmergedTree = true)
             .assertHeightIsEqualTo(30.dp)
+    }
+
+    @Test
+    fun nestedImageWithMissingCountStillShowsPreviewAndAction() {
+        val image = ContentBlock.Image(ImageContent(null, null, 100, 100, false))
+        val parent = replyPost(2uL, 2, listOf(subpost(21uL).copy(blocks = listOf(image))), subpostCount = 0)
+        composeRule.setContent {
+            TiebaPureTheme { TestThreadScreen(state = threadState(posts = listOf(parent))) }
+        }
+        composeRule.onNodeWithTag("thread-subpost-preview-media", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("查看全部1条回复").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun opensRepliesEvenIfTheServerOmittedPreviews() {
+        val parent = replyPost(2uL, 2, subpostCount = 7)
+        var opened: ULong? = null
+        composeRule.setContent {
+            TiebaPureTheme {
+                TestThreadScreen(state = threadState(posts = listOf(parent)), onOpenSubposts = { opened = it.id })
+            }
+        }
+        composeRule.onNodeWithText("查看全部7条回复").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(parent.id, opened) }
     }
 
     @Test

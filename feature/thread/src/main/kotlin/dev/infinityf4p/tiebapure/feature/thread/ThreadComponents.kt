@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -198,7 +200,8 @@ internal fun PostBody(
     showSubpostPreview: Boolean = true,
     showSubpostOpenAction: Boolean = false,
 ) {
-    val hasPreview = showSubpostPreview && post.previewSubposts.isNotEmpty()
+    val hasPreview = showSubpostPreview && (post.previewSubposts.isNotEmpty() ||
+        (showSubpostOpenAction && post.subpostCount > 0))
     val placement = threadPostMetadataPlacement(isMainPost, hasPreview)
     Column(
         modifier = modifier
@@ -228,6 +231,8 @@ internal fun PostBody(
                 threadAuthorId = threadAuthorId,
                 onUserClick = onUserClick,
                 onOpen = { onOpenSubposts(post) },
+                onImagesClick = onImagesClick,
+                onVideoClick = onVideoClick,
                 alwaysShowOpenAction = showSubpostOpenAction,
             )
         }
@@ -305,9 +310,12 @@ private fun SubpostPreview(
     threadAuthorId: Long?,
     onUserClick: (Long) -> Unit,
     onOpen: () -> Unit,
+    onImagesClick: (List<ImageContent>, Int) -> Unit,
+    onVideoClick: (VideoContent) -> Unit,
     alwaysShowOpenAction: Boolean,
 ) {
     val visibleSubposts = post.previewSubposts.take(3)
+    val total = maxOf(post.subpostCount, post.previewSubposts.size)
     val readingPreferences = LocalReadingPreferences.current
     val textMetrics = readerScaledTextMetrics(
         baseFontSize = MaterialTheme.typography.bodyMedium.fontSize.value,
@@ -368,10 +376,22 @@ private fun SubpostPreview(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val media = remember(subpost.blocks) {
+                    subpost.blocks.filter { it is ContentBlock.Image || it is ContentBlock.Video }
+                }
+                if (media.isNotEmpty()) {
+                    RichContent(
+                        blocks = media,
+                        onLinkClick = {},
+                        onUserClick = onUserClick,
+                        onImagesClick = onImagesClick,
+                        onVideoClick = onVideoClick,
+                        modifier = Modifier.widthIn(max = 172.dp).testTag("thread-subpost-preview-media"),
+                        textStyle = RichContentTextStyle.Subpost,
+                    )
+                }
             }
-            if (post.subpostCount > visibleSubposts.size ||
-                alwaysShowOpenAction && post.subpostCount > 0
-            ) {
+            if (total > visibleSubposts.size || (alwaysShowOpenAction && total > 0)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -387,7 +407,7 @@ private fun SubpostPreview(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "查看全部${post.subpostCount}条回复",
+                            text = "查看全部${total}条回复",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = textMetrics.fontSize.sp,
                                 lineHeight = textMetrics.lineHeight.sp,
