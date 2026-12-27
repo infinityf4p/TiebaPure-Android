@@ -140,7 +140,7 @@ internal class AppSavedThreadBackupService(
                 val transactions = prepared.map(PreparedSavedThreadMedia::transaction)
                 try {
                     transactions.forEach(SavedThreadMediaTransaction::commit)
-                    val entities = selected.map { value -> value.snapshot.toBackupEntity(value.blob) }
+                    val entities = selected.map { value -> value.snapshot.toEntity(value.blob) }
                     dao.importEntries(entities, replace = mode == SavedThreadImportMode.Replace)
                 } catch (error: Throwable) {
                     transactions.asReversed().forEach { runCatching { it.rollback() } }
@@ -282,17 +282,3 @@ private fun ZipOutputStream.writeFile(name: String, file: File) {
 
 private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-private fun SavedThreadSnapshot.toBackupEntity(blob: ByteArray) = SavedThreadEntity(
-    threadId = thread.id,
-    title = thread.title.ifBlank { thread.textPreview },
-    authorName = thread.author.resolvedDisplayName,
-    forumName = forum.displayName.ifBlank { forum.name },
-    savedAtMilliseconds = savedAtMilliseconds,
-    snapshotBlob = blob,
-    mediaMode = mediaMode.name,
-    mediaByteCount = mediaAssets.sumOf(SavedThreadMediaAsset::byteCount),
-    newReplyCount = newReplyCount,
-    lastCheckedAtMilliseconds = lastCheckedAtMilliseconds,
-    metadataVersion = 1,
-)

@@ -18,6 +18,7 @@ import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
 import dev.infinityf4p.tiebapure.core.model.VideoContent
 import dev.infinityf4p.tiebapure.core.model.VoiceContent
+import dev.infinityf4p.tiebapure.core.model.plainText
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -606,11 +607,29 @@ data class SavedThreadUpdateCheckResult(
     val newReplies: Int,
 )
 
-private fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity(
+private const val MAX_LIST_FIELD_LENGTH = 512
+
+private fun String.listField(): String =
+    if (length <= MAX_LIST_FIELD_LENGTH) this
+    else take(MAX_LIST_FIELD_LENGTH).dropLastWhile { it.isHighSurrogate() }
+
+private fun ThreadSummary.listTitle(): String {
+    if (title.isNotBlank()) return title.listField()
+    return buildString {
+        for (block in blocks) {
+            val text = block.plainText() ?: continue
+            append(text, 0, minOf(text.length, MAX_LIST_FIELD_LENGTH - length))
+            if (length == MAX_LIST_FIELD_LENGTH) break
+        }
+        if (lastOrNull()?.isHighSurrogate() == true) deleteCharAt(lastIndex)
+    }
+}
+
+internal fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity(
     threadId = thread.id,
-    title = thread.title.ifBlank { thread.textPreview },
-    authorName = thread.author.resolvedDisplayName,
-    forumName = forum.displayName.ifBlank { forum.name },
+    title = thread.listTitle(),
+    authorName = thread.author.resolvedDisplayName.listField(),
+    forumName = forum.displayName.ifBlank { forum.name }.listField(),
     savedAtMilliseconds = savedAtMilliseconds,
     snapshotBlob = encoded,
     mediaMode = mediaMode.name,

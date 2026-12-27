@@ -233,7 +233,7 @@ abstract class SavedThreadDao {
     @Query("DELETE FROM saved_threads")
     abstract suspend fun clear()
 
-    @Query("DELETE FROM saved_threads WHERE thread_id NOT IN (SELECT thread_id FROM saved_threads ORDER BY saved_at_ms DESC LIMIT :limit)")
+    @Query("DELETE FROM saved_threads WHERE thread_id NOT IN (SELECT thread_id FROM saved_threads ORDER BY saved_at_ms DESC, thread_id DESC LIMIT :limit)")
     protected abstract suspend fun prune(limit: Int)
 
     @Query("UPDATE saved_threads SET media_mode = :mediaMode, media_byte_count = :mediaByteCount, new_reply_count = :newReplyCount, last_checked_at_ms = :lastCheckedAtMilliseconds, metadata_version = :metadataVersion WHERE thread_id = :threadId")
@@ -292,7 +292,10 @@ abstract class SavedThreadDao {
     }
 
     private companion object {
-        const val METADATA = "SELECT thread_id, title, author_name, forum_name, saved_at_ms, " +
+        // Older versions copied the entire post body into title for titleless
+        // threads. Bound the list projection even when reading those old rows.
+        const val METADATA = "SELECT thread_id, substr(title, 1, 512) AS title, " +
+            "substr(author_name, 1, 512) AS author_name, substr(forum_name, 1, 512) AS forum_name, saved_at_ms, " +
             "media_mode, media_byte_count, new_reply_count, last_checked_at_ms, metadata_version, " +
             "length(snapshot_blob) AS snapshot_byte_count FROM saved_threads"
         const val MAXIMUM_SNAPSHOT_BYTES = 16 * 1_024 * 1_024

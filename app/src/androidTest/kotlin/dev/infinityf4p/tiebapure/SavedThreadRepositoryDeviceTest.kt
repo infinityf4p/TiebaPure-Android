@@ -23,10 +23,12 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -178,6 +180,35 @@ class SavedThreadRepositoryDeviceTest {
         val latest = checkNotNull(store.load(42))
         assertEquals(0, latest.newReplyCount)
         assertNull(latest.lastCheckedAtMilliseconds)
+    }
+
+    @Test
+    fun currentUpdateCanBeReadAfterReopening() = withStore { store, pages, _ ->
+        store.save(source)
+        pages.response = { page.copy(thread = page.thread.copy(replyCount = 7)) }
+        assertEquals(SavedThreadUpdateCheckResult(1, 1, 6), store.checkForUpdates())
+        assertEquals(6, store.load(42)?.newReplyCount)
+    }
+
+    @Test
+    fun titlelessLongPostKeepsItsFullBodyAndACompactListEntry() = withStore { store, pages, _ ->
+        val blocks = listOf(ContentBlock.Text("无标题的长帖".repeat(150_000)))
+        val titleless = page.copy(thread = page.thread.copy(title = "", blocks = blocks))
+        pages.response = { titleless }
+        store.save(SavedThreadSaveSource(titleless, emptyList()))
+        val entry = store.entries.first().single()
+        assertTrue(entry.title.startsWith("无标题的长帖"))
+        assertTrue(entry.title.length <= 512)
+        assertEquals(blocks, store.load(42)?.thread?.blocks)
+    }
+
+    @Test
+    fun damagedBackupCannotClearLibrary() = withStore { store, _, root ->
+        store.save(source)
+        val invalid = File(root, "broken.zip").apply { writeText("损坏数据") }
+        val result = runCatching { store.importBackup(Uri.fromFile(invalid).toString(), SavedThreadImportMode.Replace) }
+        assertTrue(result.isFailure)
+        assertEquals(page.thread.title, store.load(42)?.thread?.title)
     }
 
     @Test

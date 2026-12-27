@@ -34,6 +34,22 @@ class SavedThreadDaoTest {
     }
 
     @Test
+    fun previousTitlelessSnapshotsWithHugeMetadataCanStillBeOpened() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, TiebaPureDatabase::class.java).build()
+        try {
+            val dao = database.savedThreadDao()
+            val original = "老版本正文".repeat(170_000)
+            val item = SavedThreadEntity(5, original, "作者", "贴吧", 123, byteArrayOf(3, 2, 1))
+            dao.upsert(item)
+            assertEquals(original.take(512), dao.observeAll().first().single().title)
+            assertEquals(item.copy(title = original.take(512)), dao.load(5))
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun largeSnapshotSurvivesSingleBatchAndBackupReads() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val database = Room.inMemoryDatabaseBuilder(context, TiebaPureDatabase::class.java).build()
