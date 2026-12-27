@@ -6,7 +6,9 @@ data class BaiduLoginCookies(
     val bduss: String,
     val stoken: String,
     val baiduId: String?,
-)
+) {
+    override fun toString() = "BaiduLoginCookies(redacted)"
+}
 
 object LoginBoundary {
     const val completionUrl = "https://tieba.baidu.com/index/tbwise/mine"

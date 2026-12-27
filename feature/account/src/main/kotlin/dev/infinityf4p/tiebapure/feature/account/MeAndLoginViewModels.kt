@@ -151,7 +151,11 @@ data class LoginUiState(
     val isValidating: Boolean = false,
     val errorMessage: String? = null,
     val account: Account? = null,
-)
+    val validationError: String? = null,
+) {
+    val acceptsWebCallbacks: Boolean
+        get() = !isValidating && account == null && validationError == null
+}
 
 class LoginViewModel(
     private val repository: LoginRepository,
@@ -160,22 +164,26 @@ class LoginViewModel(
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
     fun complete(cookies: BaiduLoginCookies) {
-        if (_uiState.value.isValidating || _uiState.value.account != null) return
+        val current = _uiState.value
+        if (!current.acceptsWebCallbacks || !_uiState.compareAndSet(current, LoginUiState(isValidating = true))) return
         viewModelScope.launch {
-            _uiState.value = LoginUiState(isValidating = true)
-            runCatching { repository.completeLogin(cookies) }
-                .onSuccess { account -> _uiState.value = LoginUiState(account = account) }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.value = LoginUiState(errorMessage = error.accountReadableMessage())
-                }
+            try {
+                _uiState.value = LoginUiState(account = repository.completeLogin(cookies))
+            } catch (error: CancellationException) {
+                _uiState.value = LoginUiState()
+                throw error
+            } catch (error: Exception) {
+                _uiState.value = LoginUiState(validationError = error.accountReadableMessage())
+            }
         }
     }
 
+    fun retryLogin() {
+        _uiState.update { if (it.validationError != null) LoginUiState() else it }
+    }
+
     fun reportWebError(message: String) {
-        if (!_uiState.value.isValidating) {
-            _uiState.update { it.copy(errorMessage = message) }
-        }
+        _uiState.update { if (it.acceptsWebCallbacks) it.copy(errorMessage = message) else it }
     }
 
     fun consumeError() {

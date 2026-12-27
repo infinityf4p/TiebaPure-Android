@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -14,15 +16,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,9 +50,25 @@ fun LoginRoute(
             viewModel.consumeError()
         }
     }
+    if (!state.acceptsWebCallbacks) {
+        Column(
+            modifier = modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            val failure = state.validationError
+            if (failure != null) {
+                Text(failure)
+                Button(onClick = viewModel::retryLogin) { Text("重新登录") }
+            } else {
+                CircularProgressIndicator()
+                Text("正在验证登录")
+            }
+        }
+        return
+    }
     LoginScreen(
         modifier = modifier,
-        isValidating = state.isValidating,
         onCookiesReady = viewModel::complete,
         onError = viewModel::reportWebError,
     )
@@ -57,26 +77,12 @@ fun LoginRoute(
 @Composable
 fun LoginScreen(
     modifier: Modifier = Modifier,
-    isValidating: Boolean = false,
     onCookiesReady: (BaiduLoginCookies) -> Unit,
     onError: (String) -> Unit,
 ) {
     var isLoading by remember { mutableStateOf(true) }
-    var webView: WebView? by remember { mutableStateOf(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webView?.apply {
-                stopLoading()
-                webViewClient = WebViewClient()
-                clearHistory()
-                removeAllViews()
-                destroy()
-            }
-            webView = null
-            clearBaiduWebSession()
-        }
-    }
+    val currentCookiesReady by rememberUpdatedState(onCookiesReady)
+    val currentError by rememberUpdatedState(onError)
 
     Box(modifier.fillMaxSize()) {
         AndroidView(
@@ -85,21 +91,16 @@ fun LoginScreen(
                 secureLoginWebView(
                     context = context,
                     onLoading = { isLoading = it },
-                    onCookiesReady = onCookiesReady,
-                    onError = onError,
-                ).also { webView = it }
+                    onCookiesReady = { currentCookiesReady(it) },
+                    onError = { currentError(it) },
+                )
+            },
+            onRelease = { view ->
+                view.destroy()
+                clearBaiduWebSession()
             },
         )
-        if (isLoading || isValidating) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                CircularProgressIndicator()
-                if (isValidating) Text("正在验证登录", color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
+        if (isLoading) CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
     }
 }
 
@@ -109,7 +110,7 @@ private fun secureLoginWebView(
     onLoading: (Boolean) -> Unit,
     onCookiesReady: (BaiduLoginCookies) -> Unit,
     onError: (String) -> Unit,
-): WebView {
+): IsolatedLoginWebView {
     val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
     return IsolatedLoginWebView(context).apply {
         settings.javaScriptEnabled = true
@@ -124,7 +125,6 @@ private fun secureLoginWebView(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.safeBrowsingEnabled = true
 
         webViewClient = object : WebViewClient() {
-            private var completed = false
             private var isRecoveringBlockedNavigation = false
             private var isCompletingTrustedPage = false
 
@@ -136,6 +136,7 @@ private fun secureLoginWebView(
                 handleNavigation(view, url.toUri())
 
             private fun handleNavigation(view: WebView, uri: Uri): Boolean {
+                if (!acceptsCallbacks) return true
                 val raw = uri.toString()
                 if (LoginBoundary.isCompletionUrl(raw)) {
                     // If STOKEN has not landed yet, let the trusted completion
@@ -155,10 +156,11 @@ private fun secureLoginWebView(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                onLoading(true)
+                if (acceptsCallbacks) onLoading(true)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (!acceptsCallbacks) return
                 onLoading(false)
                 if (LoginBoundary.isCompletionUrl(url) && !complete(view) && !isCompletingTrustedPage) {
                     isCompletingTrustedPage = true
@@ -167,14 +169,17 @@ private fun secureLoginWebView(
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) onError("登录页面加载失败，请检查网络后重试。")
+                if (acceptsCallbacks && request.isForMainFrame) {
+                    onLoading(false)
+                    onError("登录页面加载失败，请检查网络后重试。")
+                }
             }
 
             private fun complete(view: WebView): Boolean {
-                if (completed) return true
+                if (!acceptsCallbacks) return true
                 val headers = COOKIE_ORIGINS.map(cookies::getCookie)
                 val extracted = LoginBoundary.extractCookies(headers) ?: return false
-                completed = true
+                finishAttempt()
                 isRecoveringBlockedNavigation = false
                 isCompletingTrustedPage = false
                 view.stopLoading()
@@ -183,12 +188,11 @@ private fun secureLoginWebView(
             }
 
             private fun completeAfterTrustedPage(view: WebView, remainingRetries: Int) {
-                if (completed || complete(view)) return
+                if (complete(view)) return
                 if (remainingRetries > 0) {
-                    view.postDelayed(
-                        { completeAfterTrustedPage(view, remainingRetries - 1) },
-                        COMPLETION_COOKIE_RETRY_MILLIS,
-                    )
+                    schedule(COMPLETION_COOKIE_RETRY_MILLIS) {
+                        completeAfterTrustedPage(view, remainingRetries - 1)
+                    }
                 } else {
                     isCompletingTrustedPage = false
                     onError("登录页面已返回，但登录凭据不完整，请重试。")
@@ -204,10 +208,9 @@ private fun secureLoginWebView(
                     return
                 }
                 if (remainingRetries > 0) {
-                    view.postDelayed(
-                        { recoverAfterBlockedRedirect(view, remainingRetries - 1) },
-                        BLOCKED_REDIRECT_COOKIE_RETRY_MILLIS,
-                    )
+                    schedule(BLOCKED_REDIRECT_COOKIE_RETRY_MILLIS) {
+                        recoverAfterBlockedRedirect(view, remainingRetries - 1)
+                    }
                 } else {
                     isRecoveringBlockedNavigation = false
                     onError("登录跳转已被拦截，但尚未取得登录凭据，请重试。")
@@ -217,19 +220,31 @@ private fun secureLoginWebView(
         onLoading(true)
         cookies.removeAllCookies {
             cookies.flush()
-            post {
-                if (acceptsInitialLoad) loadUrl(LoginBoundary.loginUrl)
-            }
+            schedule(0) { loadUrl(LoginBoundary.loginUrl) }
         }
     }
 }
 
-private class IsolatedLoginWebView(context: android.content.Context) : WebView(context) {
-    var acceptsInitialLoad = true
+internal class IsolatedLoginWebView(context: android.content.Context) : WebView(context) {
+    private val pending = Handler(Looper.getMainLooper())
+    var acceptsCallbacks = true
         private set
 
+    fun schedule(delayMillis: Long, action: () -> Unit) {
+        if (acceptsCallbacks) pending.postDelayed(action, delayMillis)
+    }
+
+    fun finishAttempt() {
+        acceptsCallbacks = false
+        pending.removeCallbacksAndMessages(null)
+    }
+
     override fun destroy() {
-        acceptsInitialLoad = false
+        finishAttempt()
+        webViewClient = WebViewClient()
+        stopLoading()
+        clearHistory()
+        removeAllViews()
         super.destroy()
     }
 }

@@ -37,6 +37,8 @@ internal object TiebaAccountJsonMapper {
         val code: Int?,
         val message: String,
     ) {
+        override fun toString() = "ClientLogin(redacted)"
+
         // A successful token-only response can be paired with a verified web identity.
         val canSupplyIdentity: Boolean
             get() = (code ?: 0) == 0 && (uid.isEmpty() || (uid.toLongOrNull() ?: 0L) > 0)
@@ -51,7 +53,9 @@ internal object TiebaAccountJsonMapper {
         val portrait: String,
         val tbs: String,
         val isLogin: Boolean?,
-    )
+    ) {
+        override fun toString() = "WebIdentity(redacted)"
+    }
 
     fun clientLogin(payload: String): ClientLogin {
         val root = root(payload)

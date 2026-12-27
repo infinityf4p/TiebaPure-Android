@@ -41,6 +41,10 @@ class PortraitUrlTest {
         assertEquals(false, LoginBoundary.isCompletionUrl("https://user@tieba.baidu.com/index/tbwise/mine"))
     }
 
+    @Test fun loginCookiesNeverExposeCredentialValuesInDiagnostics() {
+        assertEquals("BaiduLoginCookies(redacted)", BaiduLoginCookies("abc", "def", "ghi").toString())
+    }
+
     @Test fun loginCookieExtractionRequiresBothCredentials() {
         val result = LoginBoundary.extractCookies(listOf("BAIDUID=id; BDUSS=bd", "STOKEN=st"))
         assertEquals(BaiduLoginCookies("bd", "st", "id"), result)

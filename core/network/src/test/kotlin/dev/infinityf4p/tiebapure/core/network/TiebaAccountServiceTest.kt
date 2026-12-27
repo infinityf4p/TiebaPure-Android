@@ -91,6 +91,14 @@ class TiebaAccountServiceTest {
     }
 
     @Test
+    fun loginDataIsRedactedInDiagnostics() {
+        val client = TiebaAccountJsonMapper.clientLogin("""{"anti":{"tbs":"fixture-secret"}}""")
+        val web = TiebaAccountJsonMapper.webIdentity("""{"data":{"tbs":"fixture-secret"}}""")
+        assertEquals("ClientLogin(redacted)", client.toString())
+        assertEquals("WebIdentity(redacted)", web.toString())
+    }
+
+    @Test
     fun successfulTokenOnlyResponseRemainsUsableWithVerifiedWebIdentity() = withServer { server, client ->
         val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
         server.enqueue(MockResponse.Builder().body("""{"error_code":"0","anti":{"tbs":" client "}}""").build())
