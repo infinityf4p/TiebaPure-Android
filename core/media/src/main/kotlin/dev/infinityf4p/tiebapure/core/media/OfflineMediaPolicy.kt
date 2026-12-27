@@ -3,6 +3,8 @@ package dev.infinityf4p.tiebapure.core.media
 import androidx.core.net.toUri
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class OfflineMediaKind { Image, Video, Voice }
 
@@ -17,9 +19,18 @@ object OfflineMediaPolicy {
         roots += canonical
     }
 
+    /** A cheap routing hint only. A file must still pass resolve and per-kind validation. */
+    internal fun isFileUrl(rawUrl: String?): Boolean = rawUrl?.startsWith("file:/") == true
+
+    internal suspend fun playbackFile(rawUrl: String, kind: OfflineMediaKind): File? {
+        if (!isFileUrl(rawUrl)) return null
+        return withContext(Dispatchers.IO) { resolve(rawUrl)?.takeIf { isSupported(it, kind) } }
+    }
+
     fun resolve(rawUrl: String?): File? {
+        if (!isFileUrl(rawUrl)) return null
         val uri = runCatching { rawUrl?.toUri() }.getOrNull() ?: return null
-        if (uri.scheme != "file" || uri.query != null || uri.fragment != null) return null
+        if (!uri.authority.isNullOrEmpty() || uri.query != null || uri.fragment != null) return null
         val path = uri.path?.takeIf(String::isNotBlank) ?: return null
         val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
         if (!file.isFile || file.length() !in 1..MAXIMUM_LOCAL_MEDIA_BYTES) return null

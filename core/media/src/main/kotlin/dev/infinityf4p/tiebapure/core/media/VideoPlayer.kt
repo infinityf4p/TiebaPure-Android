@@ -70,7 +70,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.infinityf4p.tiebapure.core.model.VideoContent
 import java.io.File
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -125,23 +124,15 @@ class SecureVideoDownloadClient internal constructor(
 ) {
     constructor(context: Context) : this(context, OkHttpClient(), MAXIMUM_VIDEO_BYTES)
 
-    private val directory = File(context.cacheDir, "video-playback")
     private val downloader = SecureMediaDownloader(
-        directory = directory,
+        directory = File(context.cacheDir, "video-playback"),
         suppliedClient = client,
         maximumBytes = maximumBytes,
         kind = RemoteMediaKind.Video,
     )
 
-    init {
-        removeStalePlaybackFiles(directory)
-    }
-
     suspend fun download(url: String, onProgress: (Float) -> Unit = {}): VideoFileLease {
-        OfflineMediaPolicy.resolve(url)?.let { local ->
-            check(MediaFileSignatures.matches(local, "video/mp4", RemoteMediaKind.Video)) {
-                "Unsupported local video"
-            }
+        OfflineMediaPolicy.playbackFile(url, OfflineMediaKind.Video)?.let { local ->
             onProgress(1f)
             return VideoFileLease(local)
         }
@@ -160,9 +151,9 @@ fun VideoPlayer(
     onDismiss: () -> Unit,
 ) {
     val videoUrl = video.videoUrl?.takeIf {
-        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.resolve(it) != null
+        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.isFileUrl(it)
     }
-    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.resolve(it) != null }
+    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.isFileUrl(it) }
     val webUrl = video.webUrl?.takeIf(MediaUrlPolicy::isAllowed)
     val context = LocalContext.current.applicationContext
     val downloader = remember { SecureVideoDownloadClient(context) }
@@ -179,7 +170,7 @@ fun VideoPlayer(
         videoUrl?.let { VideoPlaybackRequest(it, retryGeneration) }
     }
     val latestRequest by rememberUpdatedState(request)
-    var state by remember(videoUrl) {
+    var state by remember(videoUrl, videoUrl == null && webUrl != null) {
         mutableStateOf<VideoPlayerState>(
             when {
                 videoUrl != null -> VideoPlayerState.Loading(progress = null)
@@ -546,14 +537,6 @@ private fun LocalVideoPlayer(
         }
         VideoDismissButton(onDismiss)
     }
-}
-
-private fun removeStalePlaybackFiles(directory: File) {
-    if (!directory.isDirectory && !directory.mkdirs()) return
-    val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
-    directory.listFiles().orEmpty()
-        .filter { it.isFile && it.lastModified() < cutoff }
-        .forEach(File::delete)
 }
 
 internal class OrderedVideoSessionOwner<Player : Any, Lease : Any>(

@@ -4,6 +4,8 @@ import android.content.Context
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,7 +35,7 @@ class OriginalImageLoader internal constructor(
         onProgress: (Float) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         OfflineMediaPolicy.resolve(url)?.let { local ->
-            require(MediaFileSignatures.isSupportedImage(local)) { "Unsupported local image" }
+            require(OfflineMediaPolicy.isSupported(local, OfflineMediaKind.Image)) { "Unsupported local image" }
             onProgress(1f)
             return@withContext local
         }
@@ -94,6 +96,8 @@ class DownloadedImageLease internal constructor(
     val byteCount: Long,
     private val lease: TemporaryMediaFileLease,
 ) : AutoCloseable {
+    val fileExtension: String get() = MediaFileSignatures.imageExtension(mimeType)
+
     fun release() = lease.release()
 
     override fun close() = release()
@@ -118,16 +122,33 @@ class SecureImageDownloadClient internal constructor(
         url: String,
         onProgress: (Float) -> Unit = {},
     ): DownloadedImageLease {
-        OfflineMediaPolicy.resolve(url)?.let { local ->
-            val mimeType = MediaFileSignatures.imageMimeTypes.firstOrNull {
-                MediaFileSignatures.matches(local, it, RemoteMediaKind.Image)
-            } ?: throw IllegalArgumentException("Unsupported local image")
-            val temporary = File.createTempFile("TiebaPure-", ".image", downloader.prepareDirectory())
+        if (OfflineMediaPolicy.isFileUrl(url)) {
+            val temporary = downloader.createTemporaryFile()
             val lease = TemporaryMediaFileLease(temporary)
             try {
-                local.copyTo(temporary, overwrite = true)
+                val exported = withContext(Dispatchers.IO) {
+                    val local = requireNotNull(OfflineMediaPolicy.resolve(url)) { "Unsupported local image" }
+                    require(local.length() in 1..MAXIMUM_IMAGE_BYTES) { "Invalid local image size" }
+                    val bytes = local.inputStream().use { input ->
+                        temporary.outputStream().use { output ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var copied = 0L
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                copied += count
+                                require(copied <= MAXIMUM_IMAGE_BYTES) { "Local image too large" }
+                                output.write(buffer, 0, count)
+                            }
+                            copied
+                        }
+                    }
+                    val mime = requireNotNull(MediaFileSignatures.imageMimeType(temporary)) { "Unsupported local image" }
+                    DownloadedImageLease(temporary, mime, bytes, lease)
+                }
                 onProgress(1f)
-                return DownloadedImageLease(temporary, mimeType, temporary.length(), lease)
+                return exported
             } catch (error: Throwable) {
                 lease.release()
                 throw error

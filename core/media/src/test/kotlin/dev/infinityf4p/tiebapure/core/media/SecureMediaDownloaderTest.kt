@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -132,6 +133,21 @@ class SecureMediaDownloaderTest {
     }
 
     @Test
+    fun aStillImageWithAnFtypBoxIsNotAnMp4() = withFixture { fixture ->
+        for (brand in listOf("avif", "heic", "mif1")) {
+            val image = mp4Payload(64).also { brand.toByteArray().copyInto(it, 8) }
+            fixture.server.enqueue(
+                MockResponse.Builder().addHeader("Content-Type", "video/mp4")
+                    .body(Buffer().write(image)).build(),
+            )
+            assertFailsWith<MediaDownloadException> {
+                runBlocking { fixture.videoDownloader().download("https://tb-video.bdstatic.com/wrong-kind.mp4") }
+            }
+            assertNoFiles(fixture.videoDirectory)
+        }
+    }
+
+    @Test
     fun mimeAndFileSignatureMustBothBeMp4() = withFixture { fixture ->
         val downloader = fixture.videoDownloader()
         fixture.server.enqueue(
@@ -169,10 +185,10 @@ class SecureMediaDownloaderTest {
         val downloader = fixture.videoDownloader(maximumBytes = 512L * 1_024)
 
         runBlocking {
-            val job = launch {
+            val job = launch(Dispatchers.IO) {
                 downloader.download("https://tb-video.bdstatic.com/slow.mp4")
             }
-            fixture.server.takeRequest(2, TimeUnit.SECONDS)
+            checkNotNull(fixture.server.takeRequest(5, TimeUnit.SECONDS))
             job.cancelAndJoin()
         }
 

@@ -1292,14 +1292,8 @@ private suspend fun saveImageToMediaStore(
     downloader.download(url) { progress ->
         onProgress(progress.coerceIn(0f, 1f) * 0.9f)
     }.use { downloaded ->
-        val extension = when (downloaded.mimeType.lowercase()) {
-            "image/png" -> "png"
-            "image/gif" -> "gif"
-            "image/webp" -> "webp"
-            else -> "jpg"
-        }
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "TiebaPure-${System.currentTimeMillis()}.$extension")
+            put(MediaStore.Images.Media.DISPLAY_NAME, "TiebaPure-${System.currentTimeMillis()}.${downloaded.fileExtension}")
             put(MediaStore.Images.Media.MIME_TYPE, downloaded.mimeType)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/TiebaPure")
@@ -1333,14 +1327,16 @@ private suspend fun saveImageToMediaStore(
                     }
                 }
             } ?: error("无法写入相册文件。")
+            currentCoroutineContext().ensureActive()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                resolver.update(destination, ContentValues().apply {
+                val published = resolver.update(destination, ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }, null, null)
+                check(published == 1) { "图片未能写入相册。" }
             }
             onProgress(1f)
         } catch (error: Throwable) {
-            resolver.delete(destination, null, null)
+            runCatching { resolver.delete(destination, null, null) }
             throw error
         }
     }
