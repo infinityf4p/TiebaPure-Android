@@ -12,10 +12,11 @@ import dev.infinityf4p.tiebapure.core.model.OwnThreadDeletionTarget
 import dev.infinityf4p.tiebapure.core.model.TiebaLikeObjectType
 import dev.infinityf4p.tiebapure.core.model.UserProfileEditRequest
 import dev.infinityf4p.tiebapure.core.model.UserSummary
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Request
@@ -198,9 +199,13 @@ class TiebaAccountWriteGate {
         return try {
             state.operation.withLock { block() }
         } finally {
-            state.admission.withLock {
-                state.active -= 1
-                if (state.active == 0) state.drained.complete(Unit)
+            // A cancelled waiter must still release its admission. Otherwise
+            // invalidateAndDrain can wait forever for an already finished job.
+            withContext(NonCancellable) {
+                state.admission.withLock {
+                    state.active -= 1
+                    if (state.active == 0) state.drained.complete(Unit)
+                }
             }
         }
     }
@@ -233,10 +238,7 @@ class TiebaAccountWriteGate {
         if (account.uid.isBlank() || account.bduss.isBlank() || account.stoken.isBlank()) {
             throw ContentSubmissionException.NotLoggedIn
         }
-        val material = listOf(account.uid, account.bduss, account.stoken)
-            .joinToString(separator = "") { "${it.length}:$it" }
-        return MessageDigest.getInstance("SHA-256").digest(material.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+        return account.sessionIdentity().cacheKey()
     }
 
     private class SessionState {

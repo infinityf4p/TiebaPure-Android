@@ -7,17 +7,9 @@ import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
 import dev.infinityf4p.tiebapure.feature.search.SearchItem
 import dev.infinityf4p.tiebapure.feature.thread.ThreadInitialDestination
-import java.security.MessageDigest
 
-internal fun sessionViewModelKey(account: Account?): String {
-    if (account == null) return "guest"
-    val material = listOf(account.uid, account.bduss, account.stoken, account.baiduId.orEmpty())
-        .joinToString(separator = "") { "${it.length}:$it" }
-    return MessageDigest.getInstance("SHA-256")
-        .digest(material.toByteArray(Charsets.UTF_8))
-        .take(16)
-        .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-}
+internal fun sessionViewModelKey(account: Account?): String =
+    account?.sessionIdentity()?.cacheKey()?.take(32) ?: "guest"
 
 internal fun buildThreadRoute(
     threadId: Long,

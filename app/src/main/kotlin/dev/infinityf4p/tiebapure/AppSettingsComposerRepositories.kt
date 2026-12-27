@@ -199,10 +199,9 @@ class AppSettingsAccountActions(
     }
 
     override suspend fun logOut() {
-        val activeAccount = requireCurrentAccount(account)
-        mutationRepository.invalidateAndDrain(activeAccount)
-        ensureCurrentSession(account, activeAccount)
-        onLogout(activeAccount)
+        // The session controller verifies identity and drains pending writes
+        // under its own lock, including rollback on cancellation.
+        onLogout(requireCurrentAccount(account))
     }
 
     private data class SignRunResult(val message: String, val completed: Boolean)

@@ -23,6 +23,7 @@ import dev.infinityf4p.tiebapure.feature.account.clearBaiduWebSession
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -55,8 +57,8 @@ class AppContainer(context: Context) {
     private val writeService = DefaultTiebaWriteService(transport, accountService, requestBuilder)
     private val accountSessions = AppAccountSessionController(
         initialState = credentialVault.load(),
-        saveState = credentialVault::save,
-        clearState = credentialVault::clear,
+        saveState = { withContext(Dispatchers.IO) { credentialVault.save(it) } },
+        clearState = { withContext(Dispatchers.IO) { credentialVault.clear() } },
         activateSession = writeService::activateSession,
         invalidateAndDrain = writeService::invalidateAndDrain,
     )
@@ -166,23 +168,24 @@ class AppContainer(context: Context) {
 
     suspend fun removeAccount(accountId: String) {
         val sessionChanged = accountSessions.remove(accountId)
-        if (sessionChanged) {
-            resetSessionState()
-            clearBaiduWebSession()
-        }
+        if (sessionChanged) resetSessionState(clearWebSession = true)
     }
 
-    private suspend fun removeCurrentAccount(expected: Account) {
-        if (accountSessions.removeCurrent(expected)) {
-            resetSessionState()
-            clearBaiduWebSession()
-        }
+    private suspend fun removeCurrentAccount(expected: Account): Boolean {
+        if (!accountSessions.removeCurrent(expected)) return false
+        resetSessionState(clearWebSession = true)
+        return true
     }
 
-    private fun resetSessionState() {
-        profilePendingEdit = null
-        featureRepositories.clearSessionCaches()
-        sessionExpiration.dismissNotice()
+    private suspend fun resetSessionState(clearWebSession: Boolean = false) {
+        // Expiry may be reported by a background fetch. CookieManager's
+        // callback and the UI caches must be accessed from the main looper.
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            profilePendingEdit = null
+            featureRepositories.clearSessionCaches()
+            sessionExpiration.dismissNotice()
+            if (clearWebSession) clearBaiduWebSession()
+        }
     }
 
     private fun deviceProfile(context: Context): TiebaDeviceProfile {

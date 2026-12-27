@@ -117,6 +117,18 @@ class TiebaWriteServiceTest {
     }
 
     @Test
+    fun reactivatingChangedWebSessionDoesNotReopenThePreviousSession() = runBlocking {
+        val gate = TiebaAccountWriteGate()
+        val previous = testAccount().copy(baiduId = "previous")
+        val replacement = previous.copy(baiduId = "replacement")
+        gate.invalidateAndDrain(previous)
+        gate.activate(replacement)
+        assertEquals("allowed", gate.withAccount(replacement) { "allowed" })
+        assertFailsWith<ContentSubmissionException.NotLoggedIn> { gate.withAccount(previous) {} }
+        Unit
+    }
+
+    @Test
     fun invalidationRejectsNewWritesAndWaitsForAdmittedWrite() {
         runBlocking {
             val gate = TiebaAccountWriteGate()

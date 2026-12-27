@@ -15,6 +15,20 @@ class ModelPolicyTest {
     }
 
     @Test
+    fun sessionKeysTrackCookiesAndAccountDescriptionsDoNotPrintCredentials() {
+        val account = Account("1", "raw", "Display", "p", "bd-secret", "st-secret", "ba-secret", "tbs-secret")
+        val cookies = BaiduWebCredentials(account.bduss, account.stoken, account.baiduId)
+        val key = account.sessionIdentity().cacheKey()
+        assertEquals(key, account.copy(name = "updated", tbs = "new").sessionIdentity().cacheKey())
+        assertFalse(key == account.copy(baiduId = "different").sessionIdentity().cacheKey())
+        assertFalse(account.copy(baiduId = null).sessionIdentity().cacheKey() ==
+            account.copy(baiduId = "").sessionIdentity().cacheKey())
+        for (value in listOf(account, cookies, account.sessionIdentity())) {
+            assertFalse(value.toString().contains("secret"))
+        }
+    }
+
+    @Test
     fun forumRoutePreservesProtocolNameAndAddsDisplaySuffixOnly() {
         val thread = ThreadSummary(
             id = 1,
