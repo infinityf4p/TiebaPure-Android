@@ -1042,9 +1042,7 @@ private fun AppNavigationHost(
                                 ),
                             ),
                             onCancel = { navController.popBackStack() },
-                            onAcknowledgeRisk = {
-                                scope.launch { container.settingsRepository.acknowledgeSubmissionRisk() }
-                            },
+                            onAcknowledgeRisk = settingsViewModel::acknowledgeSubmissionRisk,
                             onSent = { receipt ->
                                 navController.popBackStack()
                                 if (target.kind == ContentSubmissionKind.NewThread) {

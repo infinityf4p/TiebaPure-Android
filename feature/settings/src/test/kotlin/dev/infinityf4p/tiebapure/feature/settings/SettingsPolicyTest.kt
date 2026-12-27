@@ -4,13 +4,40 @@ import dev.infinityf4p.tiebapure.core.model.BlocklistEntry
 import dev.infinityf4p.tiebapure.core.model.BlocklistEntryKind
 import dev.infinityf4p.tiebapure.core.model.BlocklistPolicy
 import dev.infinityf4p.tiebapure.core.model.ReadingPreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SettingsPolicyTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun failedRiskAcknowledgementDoesNotCrashOrEnableSending() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = object : SettingsRepository by FixtureSettingsRepository() {
+                override suspend fun acknowledgeSubmissionRisk() = throw java.io.IOException("无法保存设置")
+            }
+            val viewModel = SettingsViewModel(repository)
+            viewModel.acknowledgeSubmissionRisk()
+            advanceUntilIdle()
+            val state = viewModel.state.value
+            assertFalse(state.isSaving)
+            assertFalse(state.values.submissionRiskAcknowledged)
+            assertFalse(state.values.postingEnabled)
+            assertEquals("无法保存设置", state.errorMessage)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun writeActionsRequireExplicitOptIn() {
         val settings = SettingsValues()
 
