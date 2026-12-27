@@ -77,7 +77,7 @@ class DefaultTiebaReadService(
     }
 
     override suspend fun forumInfo(forumName: String): ForumInfo {
-        val name = forumName.trim().removeSuffix("吧").trim()
+        val name = forumName.trim()
         if (name.isEmpty()) throw TiebaMutationException.InvalidForumName
         val request = TiebaReadRequestFactory.forumInfo(name, requestBuilder)
         return TiebaJsonMapper.forumInfo(transport.text(request))

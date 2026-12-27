@@ -93,6 +93,7 @@ class TiebaReadServiceTest {
         val request = server.takeRequest()
 
         assertEquals("/c/f/frs/page", request.url.encodedPath)
+        assertTrue(java.net.URLDecoder.decode(request.body!!.utf8(), "UTF-8").contains("kw=同济大学吧"))
         assertEquals(7160, info.forumId)
         assertEquals(308_524, info.memberCount)
         assertEquals(4_664_391, info.postCount)

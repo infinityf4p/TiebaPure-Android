@@ -34,10 +34,7 @@ internal fun buildUserRoute(user: UserSummary, encode: (String) -> String): Stri
 }
 
 internal fun buildForumRoute(forum: Forum, encode: (String) -> String): String? {
-    val routeName = forum.name.removeSuffix("吧").trim()
-        .ifEmpty { forum.displayName.removeSuffix("吧").trim() }
-        .takeIf(String::isNotEmpty)
-        ?: return null
+    val routeName = forum.routeName.takeIf(String::isNotEmpty) ?: return null
     return "forum/${encode(routeName)}"
 }
 

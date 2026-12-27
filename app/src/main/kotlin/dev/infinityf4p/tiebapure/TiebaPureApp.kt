@@ -469,6 +469,14 @@ private fun AppNavigationHost(
     val imageDownloader = remember(context.applicationContext) {
         SecureImageDownloadClient(context.applicationContext)
     }
+    val openReaderLink: (String) -> Unit = { url ->
+        val destination = parseReaderLink(url)
+        if (destination != null) {
+            navController.navigate(buildExternalNavigationRoute(destination, Uri::encode))
+        } else {
+            openPublicLink(context, url)
+        }
+    }
     var mediaPreviewAction by remember { mutableStateOf<ThreadMediaPreviewAction?>(null) }
     val openThreadMedia: (dev.infinityf4p.tiebapure.core.model.ThreadSummary, Int) -> Unit = { thread, index ->
         mediaPreviewAction = resolveThreadMediaPreviewAction(thread.blocks, index)
@@ -686,11 +694,11 @@ private fun AppNavigationHost(
                 )
             }
             composable(Routes.ForumSearch) { entry ->
-                val name = Uri.decode(entry.arguments?.getString("forumName").orEmpty()).removeSuffix("吧")
+                val name = entry.arguments?.getString("forumName").orEmpty()
                 SearchPage(
                     navController,
                     container.featureRepositories.search,
-                    SearchScope.ForumOnly(Forum(0, name, "${name}吧")),
+                    SearchScope.ForumOnly(Forum.fromName(name)),
                     "",
                     container.featureRepositories::rememberThreadSummary,
                     settings.reading.mediaLoading,
@@ -699,8 +707,8 @@ private fun AppNavigationHost(
             }
 
             composable(Routes.Forum) { entry ->
-                val name = Uri.decode(entry.arguments?.getString("forumName").orEmpty()).removeSuffix("吧")
-                val forum = Forum(0, name, "${name}吧")
+                val name = entry.arguments?.getString("forumName").orEmpty()
+                val forum = Forum.fromName(name)
                 val forumViewModel: ForumThreadsViewModel = viewModel(
                     key = "forum-$name-$accountSessionKey",
                     factory = factory {
@@ -728,7 +736,7 @@ private fun AppNavigationHost(
                                 ContentSubmissionTarget(
                                     kind = ContentSubmissionKind.NewThread,
                                     forumId = value.id,
-                                    forumName = value.name.removeSuffix("吧"),
+                                    forumName = value.routeName,
                                 ),
                             )
                         },
@@ -786,7 +794,7 @@ private fun AppNavigationHost(
                         if (target == null) message = "帖子信息尚未加载完整，请刷新后重试。" else openComposer(target)
                     },
                     onUserClick = { navController.navigate(userRoute(UserSummary(it, "", "", ""))) },
-                    onLinkClick = { openPublicLink(context, it) },
+                    onLinkClick = openReaderLink,
                     onShare = { sharePublicLink(context, it) },
                     onSave = { page, loadedPosts ->
                         if (!isSavingThread) {
@@ -976,7 +984,7 @@ private fun AppNavigationHost(
                     onBack = { navController.popBackStack() },
                     onForumClick = { navController.navigate(forumRoute(it)) },
                     onUserClick = { navController.navigate(userRoute(UserSummary(it, "", "", ""))) },
-                    onLinkClick = { openPublicLink(context, it) },
+                    onLinkClick = openReaderLink,
                     onShare = { sharePublicLink(context, "https://tieba.baidu.com/p/$threadId") },
                     onDownloadImage = requestImageDownload,
                     onSaveImage = saveImageAction,
@@ -1273,7 +1281,7 @@ private fun composerTargetFrom(entry: NavBackStackEntry): ContentSubmissionTarge
         ContentSubmissionKind.entries.firstOrNull { it.name == raw }
     } ?: return null
     val forumId = arguments.getString("forumId")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    val forumName = Uri.decode(arguments.getString("forumName").orEmpty()).takeIf(String::isNotBlank) ?: return null
+    val forumName = arguments.getString("forumName").orEmpty().takeIf(String::isNotBlank) ?: return null
     val replyUserId = arguments.getString("replyUserId")?.toLongOrNull()?.takeIf { it > 0 }
     val replyName = Uri.decode(arguments.getString("replyUserName").orEmpty()).takeUnless { it == "-" }.orEmpty()
     return ContentSubmissionTarget(
@@ -1296,7 +1304,7 @@ private fun factory(create: () -> ViewModel): ViewModelProvider.Factory = object
 }
 
 private suspend fun AppContainer.addBlockedForum(forum: Forum) {
-    val value = forum.name.trim().removeSuffix("吧").trim()
+    val value = forum.routeName
     if (value.isEmpty()) return
     settingsRepository.addBlocklistEntry(
         dev.infinityf4p.tiebapure.core.model.BlocklistEntry(
