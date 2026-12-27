@@ -149,6 +149,7 @@ import dev.infinityf4p.tiebapure.feature.thread.ThreadReplyTarget
 import dev.infinityf4p.tiebapure.feature.thread.ThreadRoute
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -822,10 +823,15 @@ private fun AppNavigationHost(
                             if (source != null) {
                                 isSavingThread = true
                                 scope.launch {
-                                    runCatching { container.savedThreads.save(source, mode) }
-                                        .onSuccess { message = savedThreadSaveMessage(it) }
-                                        .onFailure { message = readableMessage(it) }
-                                    isSavingThread = false
+                                    try {
+                                        message = savedThreadSaveMessage(container.savedThreads.save(source, mode))
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        message = readableMessage(error)
+                                    } finally {
+                                        isSavingThread = false
+                                    }
                                 }
                             }
                         },

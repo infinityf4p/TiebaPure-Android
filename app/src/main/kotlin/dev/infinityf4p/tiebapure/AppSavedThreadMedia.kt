@@ -88,6 +88,10 @@ internal class SavedThreadMediaTransaction(
         closeStaging()
     }
 
+    fun discardStaging() {
+        if (!stagingClosed) rollback()
+    }
+
     private fun closeStaging() {
         if (stagingClosed) return
         stagingClosed = true

@@ -1,10 +1,11 @@
 package dev.infinityf4p.tiebapure
 
 import android.content.Context
+import androidx.room.withTransaction
 import dev.infinityf4p.tiebapure.core.data.SavedThreadEntity
 import dev.infinityf4p.tiebapure.core.data.SavedThreadMetadata
+import dev.infinityf4p.tiebapure.core.data.ThreadRepository
 import dev.infinityf4p.tiebapure.core.data.TiebaPureDatabase
-import dev.infinityf4p.tiebapure.core.data.TiebaRepositories
 import dev.infinityf4p.tiebapure.core.model.Account
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
 import dev.infinityf4p.tiebapure.core.model.Forum
@@ -25,9 +26,14 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -157,8 +163,8 @@ data class SavedThreadListItem(
 )
 
 class AppSavedThreadRepository(
-    database: TiebaPureDatabase,
-    private val repositories: TiebaRepositories,
+    private val database: TiebaPureDatabase,
+    private val threadRepository: ThreadRepository,
     private val account: () -> Account?,
     private val mediaStore: AppSavedThreadMediaStore,
     context: Context,
@@ -166,6 +172,9 @@ class AppSavedThreadRepository(
 ) {
     private val dao = database.savedThreadDao()
     private val saveMutex = Mutex()
+    // Accessed under saveMutex. Do not hold the mutex while fetching a post
+    // or downloading media: readers and saves of other threads can continue.
+    private val pendingSaves = mutableMapOf<Long, Job>()
     private val backup = AppSavedThreadBackupService(context, dao, mediaStore)
 
     val entries: Flow<List<SavedThreadListItem>> = dao.observeAll().map { values ->
@@ -175,9 +184,29 @@ class AppSavedThreadRepository(
     suspend fun save(
         source: SavedThreadSaveSource,
         mode: SavedThreadMediaMode = SavedThreadMediaMode.TextOnly,
-    ): SavedThreadSaveResult {
+    ): SavedThreadSaveResult = withContext(Dispatchers.IO) {
         val threadId = source.page.thread.id
         require(threadId > 0) { "帖子 ID 无效。" }
+        val job = coroutineContext.job
+        saveMutex.withLock {
+            pendingSaves.put(threadId, job)?.cancel()
+        }
+        try {
+            captureAndSave(source, mode)
+        } finally {
+            withContext(NonCancellable) {
+                saveMutex.withLock {
+                    if (pendingSaves[threadId] === job) pendingSaves.remove(threadId)
+                }
+            }
+        }
+    }
+
+    private suspend fun captureAndSave(
+        source: SavedThreadSaveSource,
+        mode: SavedThreadMediaMode,
+    ): SavedThreadSaveResult {
+        val threadId = source.page.thread.id
         val savedAt = nowMilliseconds()
         val baseline = savedThreadBaseline(source, savedAt, mode).validated()
         val existing = serialized {
@@ -187,7 +216,7 @@ class AppSavedThreadRepository(
         }
         val fallback = existing ?: persistInitialBaseline(baseline)
         val captured = try {
-            SavedThreadCapture(repositories.thread, account()).capture(baseline).validated()
+            SavedThreadCapture(threadRepository, account()).capture(baseline).validated()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -225,8 +254,22 @@ class AppSavedThreadRepository(
                 retainedPrevious = existing != null,
             )
         }
+        return try {
+            currentCoroutineContext().ensureActive()
+            savePrepared(prepared, existing, textSnapshot, mode)
+        } finally {
+            // Also covers cancellation while waiting to enter commit().
+            prepared.transaction.discardStaging()
+        }
+    }
+
+    private suspend fun savePrepared(
+        prepared: PreparedSavedThreadMedia,
+        existing: SavedThreadSnapshot?,
+        textSnapshot: SavedThreadSnapshot,
+        mode: SavedThreadMediaMode,
+    ): SavedThreadSaveResult {
         if (!prepared.snapshot.mediaCaptureComplete && existing?.mediaAssets?.isNotEmpty() == true) {
-            prepared.transaction.rollback()
             val preserved = textSnapshot.copy(
                 mediaMode = existing.mediaMode,
                 mediaAssets = existing.mediaAssets,
@@ -244,7 +287,6 @@ class AppSavedThreadRepository(
         }
         val encoded = encodeBestEffort(prepared.snapshot)
         if (encoded == null) {
-            prepared.transaction.rollback()
             return SavedThreadSaveResult(
                 fallbackAfterEnrichmentFailure(existing, textSnapshot, mode),
                 retainedPrevious = existing != null,
@@ -281,16 +323,20 @@ class AppSavedThreadRepository(
     }
 
     private suspend fun commit(prepared: PreparedSavedThreadMedia, encoded: ByteArray): SavedThreadSnapshot = serialized {
-        try {
-            prepared.transaction.commit()
-            dao.upsert(prepared.snapshot.toEntity(encoded))
-        } catch (error: Throwable) {
-            prepared.transaction.rollback()
-            throw error
+        // Once the file swap starts, finish the database write or roll both
+        // sides back together, even if the caller leaves the screen.
+        withContext(NonCancellable) {
+            try {
+                prepared.transaction.commit()
+                dao.upsert(prepared.snapshot.toEntity(encoded))
+            } catch (error: Throwable) {
+                prepared.transaction.rollback()
+                throw error
+            }
+            runCatching { prepared.transaction.finish() }
+            runCatching { mediaStore.removeOrphans(dao.threadIds().toSet()) }
+            prepared.snapshot
         }
-        runCatching { prepared.transaction.finish() }
-        runCatching { mediaStore.removeOrphans(dao.threadIds().toSet()) }
-        prepared.snapshot
     }
 
     private fun fallbackAfterEnrichmentFailure(
@@ -315,11 +361,13 @@ class AppSavedThreadRepository(
 
     suspend fun remove(threadId: Long) = serialized {
         dao.remove(threadId)
+        pendingSaves.remove(threadId)?.cancel()
         mediaStore.remove(threadId)
     }
 
     suspend fun clearAll() = serialized {
         dao.clear()
+        cancelPendingSaves()
         mediaStore.clear()
     }
 
@@ -330,15 +378,28 @@ class AppSavedThreadRepository(
     suspend fun exportBackup(uri: String): Int = serialized { backup.export(uri) }
 
     suspend fun importBackup(uri: String, mode: SavedThreadImportMode): SavedThreadBackupImportResult =
-        serialized { backup.import(uri, mode) }
+        serialized {
+            backup.import(uri, mode) { importedIDs ->
+                when (mode) {
+                    SavedThreadImportMode.Replace -> cancelPendingSaves()
+                    SavedThreadImportMode.Merge -> importedIDs.forEach { pendingSaves.remove(it)?.cancel() }
+                }
+            }
+        }
+
+    private fun cancelPendingSaves() {
+        pendingSaves.values.forEach { it.cancel() }
+        pendingSaves.clear()
+    }
 
     suspend fun checkForUpdates(threadId: Long? = null): SavedThreadUpdateCheckResult {
-        val targetIDs = serialized {
-            if (threadId == null) dao.threadIds() else listOfNotNull(dao.load(threadId)?.threadId)
+        val targets = serialized {
+            val metadata = if (threadId == null) dao.metadata() else listOfNotNull(dao.metadata(threadId))
+            metadata.associateBy(SavedThreadMetadata::threadId)
         }
         val activeAccount = account()
-        val remote = targetIDs.associateWith { targetID ->
-            val page = repositories.thread.page(
+        val remote = targets.keys.associateWith { targetID ->
+            val page = threadRepository.page(
                 threadId = targetID,
                 page = 1,
                 sort = ThreadReplySort.Ascending,
@@ -348,25 +409,35 @@ class AppSavedThreadRepository(
             maxOf(0, page.thread.replyCount) to nowMilliseconds()
         }
         return serialized {
-            val current = dao.load(targetIDs)
-            val updated = current.mapNotNull { entity ->
-                val (latest, checkedAt) = remote[entity.threadId] ?: return@mapNotNull null
-                SavedThreadBlobCodec.decode(entity.snapshotBlob).validated().copy(
-                    lastCheckedAtMilliseconds = checkedAt,
-                    latestReplyCount = latest,
-                ).validated()
+            // Avoid writing an old response over a newly saved, checked or
+            // imported snapshot. Keep only one decoded thread in memory.
+            database.withTransaction {
+                var checked = 0
+                var changed = 0
+                var replies = 0L
+                for ((id, response) in remote) {
+                    if (dao.metadata(id) != targets[id]) continue
+                    val entity = dao.load(id) ?: continue
+                    val updated = SavedThreadBlobCodec.decode(entity.snapshotBlob).validated().copy(
+                        lastCheckedAtMilliseconds = response.second,
+                        latestReplyCount = response.first,
+                    ).validated()
+                    check(updated.thread.id == id) { "本地保存索引与快照不一致。" }
+                    dao.upsert(updated.toEntity(SavedThreadBlobCodec.encode(updated)))
+                    checked++
+                    if (updated.newReplyCount > 0) changed++
+                    replies += updated.newReplyCount.toLong()
+                }
+                SavedThreadUpdateCheckResult(checked, changed, replies.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             }
-            dao.upsertAll(updated.map { it.toEntity(SavedThreadBlobCodec.encode(it)) })
-            SavedThreadUpdateCheckResult(
-                checkedThreads = updated.size,
-                changedThreads = updated.count { it.newReplyCount > 0 },
-                newReplies = updated.sumOf(SavedThreadSnapshot::newReplyCount),
-            )
         }
     }
 
     private suspend fun <T> serialized(action: suspend () -> T): T = withContext(Dispatchers.IO) {
-        saveMutex.withLock { action() }
+        saveMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            action()
+        }
     }
 
     private suspend fun repairMediaStorage() {

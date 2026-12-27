@@ -76,7 +76,7 @@ class AppContainer(context: Context) {
     val savedThreadMedia = AppSavedThreadMediaStore(appContext)
     val savedThreads = AppSavedThreadRepository(
         database = database,
-        repositories = repositories,
+        threadRepository = repositories.thread,
         account = { account.value },
         mediaStore = savedThreadMedia,
         context = appContext,

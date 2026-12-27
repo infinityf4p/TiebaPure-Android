@@ -82,7 +82,11 @@ internal class AppSavedThreadBackupService(
         entities.size
     }
 
-    suspend fun import(uriValue: String, mode: SavedThreadImportMode): SavedThreadBackupImportResult =
+    suspend fun import(
+        uriValue: String,
+        mode: SavedThreadImportMode,
+        onCommit: (List<Long>) -> Unit,
+    ): SavedThreadBackupImportResult =
         withContext(Dispatchers.IO) {
             val temporaryRoot = File(appContext.cacheDir, "saved-thread-import-${UUID.randomUUID()}")
             check(temporaryRoot.mkdir()) { "无法创建备份导入暂存目录。" }
@@ -143,6 +147,7 @@ internal class AppSavedThreadBackupService(
                     throw error
                 }
                 transactions.forEach { runCatching { it.finish() } }
+                onCommit(selected.map { it.item.threadId })
                 val stored = dao.loadAll()
                 val snapshots = stored.mapNotNull { entity ->
                     runCatching { SavedThreadBlobCodec.decode(entity.snapshotBlob).validated() }
