@@ -149,7 +149,7 @@ fun SearchScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (uiState.showsHistory) {
-            SearchHistory(uiState.history, onSelectHistory, onRemoveHistory, onClearHistory)
+            SearchHistory(uiState.history, uiState.historyError, onSelectHistory, onRemoveHistory, onClearHistory)
         } else {
             SearchResultsContent(
                 uiState,
@@ -168,6 +168,7 @@ fun SearchScreen(
 @Composable
 private fun SearchHistory(
     history: List<String>,
+    historyError: String?,
     onSelect: (String) -> Unit,
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
@@ -181,7 +182,10 @@ private fun SearchHistory(
                 if (history.isNotEmpty()) TextButton(onClick = onClear) { Text("清空") }
             }
         }
-        if (history.isEmpty()) {
+        if (historyError != null) {
+            item { Text(historyError, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+        }
+        if (history.isEmpty() && historyError == null) {
             item {
                 Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) {
                     Text("暂无搜索历史", color = MaterialTheme.colorScheme.onSurfaceVariant)
