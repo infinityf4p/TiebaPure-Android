@@ -40,6 +40,12 @@ data class UserProfileUiState(
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
+
+    val canToggleFollow: Boolean
+        get() = profile?.isCurrentUser == false && !isRefreshing && !isMutatingFollow && !isFollowOutcomeUnknown
+
+    fun canDelete(threadId: Long): Boolean = profile?.isCurrentUser == true && !isBusy &&
+        isDeletingThreadId == null && threadId in deletionTargets && threadId !in unknownDeletionThreadIds
 }
 
 class UserProfileViewModel internal constructor(
@@ -67,7 +73,8 @@ class UserProfileViewModel internal constructor(
     }
 
     fun refresh() {
-        if (_uiState.value.isBusy) return
+        val state = _uiState.value
+        if (state.isBusy || state.isMutatingFollow || state.isDeletingThreadId != null) return
         val generation = ++requestGeneration
         _uiState.update {
             it.copy(
@@ -80,11 +87,10 @@ class UserProfileViewModel internal constructor(
             try {
                 val profile = repository.loadProfile(user)
                 if (generation != requestGeneration) return@launch
-                _uiState.update { it.copy(profile = profile) }
+                _uiState.update { it.copy(profile = profile, isFollowOutcomeUnknown = false) }
                 val page = repository.loadThreads(user, page = 1)
                 if (generation != requestGeneration) return@launch
                 _uiState.value = _uiState.value.copy(
-                    profile = profile,
                     threads = page.threads.distinctBy(ThreadSummary::id),
                     threadVisibility = page.visibility,
                     deletionTargets = page.deletionTargetsByThreadId.takeIf { profile.isCurrentUser }.orEmpty(),
@@ -93,7 +99,6 @@ class UserProfileViewModel internal constructor(
                     hasMoreThreads = page.hasMore,
                     nextThreadPage = page.currentPage + 1,
                     errorMessage = null,
-                    isFollowOutcomeUnknown = false,
                     unknownDeletionThreadIds = emptySet(),
                 )
             } catch (error: Throwable) {
@@ -112,10 +117,12 @@ class UserProfileViewModel internal constructor(
 
     fun loadMoreThreads() {
         val snapshot = _uiState.value
-        if (snapshot.isBusy || !snapshot.hasMoreThreads || snapshot.threadVisibility == UserContentVisibility.Private) return
+        if (snapshot.isBusy || snapshot.isDeletingThreadId != null || !snapshot.hasMoreThreads ||
+            snapshot.threadVisibility == UserContentVisibility.Private
+        ) return
         val generation = requestGeneration
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
         modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
             runCatching { repository.loadThreads(user, snapshot.nextThreadPage) }
                 .onSuccess { page ->
                     if (generation != requestGeneration) return@onSuccess
@@ -145,7 +152,7 @@ class UserProfileViewModel internal constructor(
     fun toggleFollow() {
         val snapshot = _uiState.value
         val profile = snapshot.profile ?: return
-        if (profile.isCurrentUser || snapshot.isMutatingFollow || snapshot.isFollowOutcomeUnknown) return
+        if (!snapshot.canToggleFollow) return
         val target = !profile.isFollowed
         val optimistic = profile.withFollow(target)
         _uiState.update { it.copy(profile = optimistic, isMutatingFollow = true, actionError = null) }
@@ -184,11 +191,10 @@ class UserProfileViewModel internal constructor(
 
     fun deleteThread(threadId: Long) {
         val state = _uiState.value
-        if (state.profile?.isCurrentUser != true) return
+        if (!state.canDelete(threadId)) return
         val target = state.deletionTargets[threadId]?.takeIf {
             it.threadId == threadId && it.forumId > 0 && it.firstPostId > 0uL && it.forumName.isNotBlank()
         } ?: return
-        if (state.isDeletingThreadId != null || threadId in state.unknownDeletionThreadIds) return
         _uiState.update { it.copy(isDeletingThreadId = threadId, actionError = null) }
         modelScope.launch {
             runCatching { repository.deleteOwnThread(target) }

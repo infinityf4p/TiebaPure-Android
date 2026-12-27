@@ -7,6 +7,7 @@ import dev.infinityf4p.tiebapure.core.model.UserProfileEditRequest
 import dev.infinityf4p.tiebapure.core.model.UserProfileSex
 import dev.infinityf4p.tiebapure.core.model.mutationOutcomeUnknownMessageOrNull
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +22,7 @@ data class EditProfileUiState(
     val initialIntroduction: String,
     val initialSex: UserProfileSex,
     val isSaving: Boolean = false,
-    val savedProfile: UserProfile? = null,
+    val saved: Boolean = false,
     val errorMessage: String? = null,
     val isOutcomeUnknown: Boolean = false,
 ) {
@@ -29,14 +30,19 @@ data class EditProfileUiState(
         get() = validateNickname(nickname)
     val canSave: Boolean
         get() = !isSaving && !isOutcomeUnknown && nicknameError == null && (
-            nickname != initialNickname || introduction != initialIntroduction || sex != initialSex
+            nickname.trim() != initialNickname.trim() ||
+                introduction.trim() != initialIntroduction.trim() || sex != initialSex
         )
 }
 
-class EditProfileViewModel(
+class EditProfileViewModel internal constructor(
     profile: UserProfile,
     private val repository: ProfileEditRepository,
+    coroutineScope: CoroutineScope?,
 ) : ViewModel() {
+    constructor(profile: UserProfile, repository: ProfileEditRepository) : this(profile, repository, null)
+
+    private val modelScope = coroutineScope ?: viewModelScope
     private val _uiState = MutableStateFlow(
         EditProfileUiState(
             nickname = profile.user.resolvedDisplayName,
@@ -50,39 +56,50 @@ class EditProfileViewModel(
     val uiState: StateFlow<EditProfileUiState> = _uiState.asStateFlow()
 
     fun setNickname(value: String) {
-        _uiState.update { it.copy(nickname = value, errorMessage = null, savedProfile = null) }
+        edit { it.copy(nickname = value) }
     }
 
     fun setIntroduction(value: String) {
-        _uiState.update { it.copy(introduction = value, errorMessage = null, savedProfile = null) }
+        edit { it.copy(introduction = value) }
     }
 
     fun setSex(value: UserProfileSex) {
-        _uiState.update { it.copy(sex = value, errorMessage = null, savedProfile = null) }
+        // The wire format omits an unspecified sex: it cannot clear a previously set value.
+        if (value == UserProfileSex.Unspecified && _uiState.value.initialSex != value) return
+        edit { it.copy(sex = value) }
+    }
+
+    private fun edit(change: (EditProfileUiState) -> EditProfileUiState) {
+        _uiState.update { current ->
+            change(current).copy(
+                errorMessage = if (current.isOutcomeUnknown) current.errorMessage else null,
+                saved = false,
+            )
+        }
     }
 
     fun save() {
         val snapshot = _uiState.value
         if (!snapshot.canSave) return
         val request = UserProfileEditRequest(
-            nickname = snapshot.nickname,
+            nickname = snapshot.nickname.trim(),
             introduction = snapshot.introduction.trim(),
             sex = snapshot.sex,
         )
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+        modelScope.launch {
             runCatching { repository.updateProfile(request) }
-                .onSuccess { profile ->
-                    _uiState.update {
-                        it.copy(
-                            nickname = profile.user.resolvedDisplayName,
-                            introduction = profile.intro,
-                            sex = profile.sex,
-                            initialNickname = profile.user.resolvedDisplayName,
-                            initialIntroduction = profile.intro,
-                            initialSex = profile.sex,
+                .onSuccess {
+                    _uiState.update { current ->
+                        // Retain edits made while the submitted revision was in flight.
+                        val changed = current.nickname.trim() != request.nickname ||
+                            current.introduction.trim() != request.introduction || current.sex != request.sex
+                        current.copy(
+                            initialNickname = request.nickname,
+                            initialIntroduction = request.introduction,
+                            initialSex = request.sex,
                             isSaving = false,
-                            savedProfile = profile,
+                            saved = !changed,
                         )
                     }
                 }

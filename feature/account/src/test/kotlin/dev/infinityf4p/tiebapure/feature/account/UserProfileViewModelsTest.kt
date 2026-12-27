@@ -22,6 +22,117 @@ import kotlin.test.assertTrue
 
 class UserProfileViewModelTest {
     @Test
+    fun returningThreadsCannotOverwriteANewerFollowChange() = withModelScope { scope ->
+        val repository = ControllableUserProfileRepository()
+        val model = UserProfileViewModel(targetUser, repository, scope)
+        repository.profileCalls.single().result.complete(profile())
+        model.toggleFollow()
+        repository.followCalls.single().result.complete(true)
+        repository.threadCalls.single().result.complete(threadsPage())
+        assertTrue(model.uiState.value.profile?.isFollowed == true)
+        assertEquals(1, model.uiState.value.profile?.followerCount)
+    }
+
+    @Test
+    fun refreshCannotResetAnInFlightFollow() = withModelScope { scope ->
+        val repository = ControllableUserProfileRepository()
+        val model = UserProfileViewModel(targetUser, repository, scope)
+        repository.profileCalls.single().result.complete(profile())
+        repository.threadCalls.single().result.complete(threadsPage())
+        model.toggleFollow()
+        model.refresh()
+        assertEquals(1, repository.profileCalls.size)
+        repository.followCalls.single().result.complete(true)
+        model.refresh()
+        assertEquals(2, repository.profileCalls.size)
+    }
+
+    @Test
+    fun outgoingDeletionCannotBeReintroducedByRefreshOrAnotherPage() = withModelScope { scope ->
+        val repository = ControllableUserProfileRepository()
+        val pending = CompletableDeferred<Unit>()
+        repository.pendingDeletion = pending
+        val model = UserProfileViewModel(targetUser, repository, scope)
+        repository.profileCalls.single().result.complete(profile().copy(isCurrentUser = true, threadCount = 1))
+        repository.threadCalls.single().result.complete(threadsPageWithDeletionTarget().copy(hasMore = true))
+        model.deleteThread(profileThread.id)
+        model.loadMoreThreads()
+        model.refresh()
+        assertEquals(1, repository.threadCalls.size)
+        assertEquals(1, repository.profileCalls.size)
+        pending.complete(Unit)
+        assertTrue(model.uiState.value.threads.isEmpty())
+        assertTrue(model.uiState.value.deletionTargets.isEmpty())
+        assertEquals(0, model.uiState.value.profile?.threadCount)
+        model.loadMoreThreads()
+        assertEquals(2, repository.threadCalls.size)
+    }
+
+    @Test
+    fun profileSaveSkipsWhitespaceOnlyChangesAndUnsupportedSexClears() = withModelScope { scope ->
+        val original = profile().copy(sex = UserProfileSex.Male)
+        var calls = 0
+        val model = EditProfileViewModel(original, ProfileEditRepository { calls++ }, scope)
+        model.setNickname(" ${original.user.resolvedDisplayName}  ")
+        model.setIntroduction("   ")
+        model.setSex(UserProfileSex.Unspecified)
+        model.save()
+        assertEquals(UserProfileSex.Male, model.uiState.value.sex)
+        assertFalse(model.uiState.value.canSave)
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun uncertainProfileSaveKeepsItsWarningAndIsNotResubmittedWhileEditing() = withModelScope { scope ->
+        val unknown = object : Exception(), dev.infinityf4p.tiebapure.core.model.MutationOutcomeUnknown {
+            override val outcomeUnknownMessage = "结果待确认"
+        }
+        var calls = 0
+        val model = EditProfileViewModel(profile(), ProfileEditRepository {
+            calls++
+            throw unknown
+        }, scope)
+        model.setIntroduction("test")
+        model.save()
+        model.setNickname("later")
+        model.save()
+        assertEquals("结果待确认", model.uiState.value.errorMessage)
+        assertFalse(model.uiState.value.canSave)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun editorRetainsNewInputIfAnEarlierSaveFinishesLater() = withModelScope { scope ->
+        val pending = CompletableDeferred<Unit>()
+        var calls = 0
+        val repo = ProfileEditRepository {
+            calls++
+            pending.await()
+        }
+        val model = EditProfileViewModel(profile(), repo, scope)
+        model.setIntroduction("first")
+        model.save()
+        model.setNickname("Edited")
+        model.setIntroduction("second")
+        model.setSex(UserProfileSex.Female)
+        model.save()
+        assertEquals(1, calls)
+        pending.complete(Unit)
+        val state = model.uiState.value
+        assertEquals("first", state.initialIntroduction)
+        assertEquals("second", state.introduction)
+        assertEquals("Edited", state.nickname)
+        assertEquals(UserProfileSex.Female, state.sex)
+        assertFalse(state.saved)
+        assertTrue(state.canSave)
+        model.save()
+        assertEquals(2, calls)
+        assertFalse(model.uiState.value.isSaving)
+        assertTrue(model.uiState.value.saved)
+        assertFalse(model.uiState.value.canSave)
+    }
+
+    @Test
     fun constructionStartsInitialRequest() = withModelScope { scope ->
         assertFalse(UserProfileUiState().isInitialLoading)
         val repository = ControllableUserProfileRepository()
@@ -286,6 +397,7 @@ private class ControllableUserProfileRepository : UserProfileRepository {
     val threadCalls = mutableListOf<ThreadCall>()
     val followCalls = mutableListOf<FollowCall>()
     val deletionCalls = mutableListOf<OwnThreadDeletionTarget>()
+    var pendingDeletion: CompletableDeferred<Unit>? = null
 
     override suspend fun loadProfile(user: UserSummary): UserProfile {
         val call = ProfileCall(user)
@@ -307,6 +419,7 @@ private class ControllableUserProfileRepository : UserProfileRepository {
 
     override suspend fun deleteOwnThread(target: OwnThreadDeletionTarget) {
         deletionCalls += target
+        pendingDeletion?.await()
     }
 }
 

@@ -12,6 +12,16 @@ import org.junit.Test
 
 class AppAccountSessionControllerTest {
     @Test
+    fun profileChangesRequireTheOriginalOwnerAndSession() {
+        val first = account("1")
+        requireProfileOwner(first, first.copy(displayName = "Changed"), 1)
+        assertTrue(runCatching { requireProfileOwner(null, first, 1) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, first, 2) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, account("2"), 1) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, first.copy(stoken = "new"), 1) }.isFailure)
+    }
+
+    @Test
     fun addingAndSwitchingAccountsDrainsPreviousSession() = runTest {
         val first = account("1")
         val second = account("2")

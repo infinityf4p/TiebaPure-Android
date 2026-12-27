@@ -91,7 +91,7 @@ interface BrowsingHistoryRepository {
 }
 
 fun interface ProfileEditRepository {
-    suspend fun updateProfile(request: UserProfileEditRequest): UserProfile
+    suspend fun updateProfile(request: UserProfileEditRequest)
 }
 
 internal fun Throwable.accountReadableMessage(): String =

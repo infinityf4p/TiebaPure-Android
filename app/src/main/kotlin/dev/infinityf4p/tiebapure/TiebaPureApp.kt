@@ -150,6 +150,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -186,6 +187,7 @@ private enum class RootDestination(val route: String, val label: String) {
     Me("me", "我的"),
 }
 
+private const val ProfileChangedKey = "profile-changed-user-id"
 private const val ThreadCollectionResultKey = "thread-collection-result"
 
 @Composable
@@ -822,6 +824,18 @@ private fun AppNavigationHost(
                         key = "user-${user.id}-${user.name}-$accountSessionKey",
                         factory = factory { UserProfileViewModel(user, container.accountFeatures.userProfile) },
                     )
+                    val changedUserId by entry.savedStateHandle
+                        .getStateFlow<Long?>(ProfileChangedKey, null)
+                        .collectAsStateWithLifecycle()
+                    LaunchedEffect(changedUserId, profile) {
+                        val changed = changedUserId ?: return@LaunchedEffect
+                        // Keep the read independent: a failed reload must never retry the write.
+                        val state = profile.uiState.first { !it.isBusy && it.isDeletingThreadId == null }
+                        if (changed == account?.uid?.toLongOrNull() && (state.profile?.user?.id ?: user.id) == changed) {
+                            profile.refresh()
+                        }
+                        entry.savedStateHandle.set<Long?>(ProfileChangedKey, null)
+                    }
                     UserProfileRoute(
                         viewModel = profile,
                         onBack = { navController.popBackStack() },
@@ -969,12 +983,16 @@ private fun AppNavigationHost(
                 } else {
                     val edit: EditProfileViewModel = viewModel(
                         key = "edit-profile-${pending.user.id}-$accountSessionKey",
-                        factory = factory { EditProfileViewModel(pending, container.accountFeatures.profileEdit) },
+                        factory = factory {
+                            EditProfileViewModel(pending, container.accountFeatures.profileEdit(account, pending.user.id))
+                        },
                     )
                     EditProfileRoute(
                         viewModel = edit,
                         onBack = { navController.popBackStack() },
                         onSaved = {
+                            navController.previousBackStackEntry?.savedStateHandle
+                                ?.set(ProfileChangedKey, pending.user.id)
                             container.stageProfileEdit(null)
                             navController.popBackStack()
                         },
