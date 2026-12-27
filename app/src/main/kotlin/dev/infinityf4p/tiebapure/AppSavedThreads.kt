@@ -187,7 +187,7 @@ class AppSavedThreadRepository(
         }
         val fallback = existing ?: persistInitialBaseline(baseline)
         val captured = try {
-            capture(source, baseline).validated()
+            SavedThreadCapture(repositories.thread, account()).capture(baseline).validated()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -392,136 +392,9 @@ class AppSavedThreadRepository(
         )
     }
 
-    private suspend fun capture(
-        source: SavedThreadSaveSource,
-        baseline: SavedThreadSnapshot,
-    ): SavedThreadSnapshot {
-        val threadId = source.page.thread.id
-        val activeAccount = account()
-        val first = attemptSavedThreadRequest {
-            repositories.thread.page(
-                threadId = threadId,
-                page = 1,
-                sort = ThreadReplySort.Ascending,
-                account = activeAccount,
-            )
-        } ?: return baseline
-        if (first.thread.id != threadId) return baseline
-        val mainPost = first.mainPostResolved() ?: checkNotNull(baseline.mainPost).post
-        val forum = first.forum.takeIf { it.id > 0 || it.name.isNotBlank() || it.displayName.isNotBlank() }
-            ?: baseline.forum
-
-        val postsById = linkedMapOf(mainPost.id to mainPost)
-        baseline.posts.asSequence().map(SavedThreadPostSnapshot::post).forEach { post ->
-            if (post.floor > 1 && post.id > 0uL && post.threadId == threadId && post.id !in postsById) {
-                postsById[post.id] = post
-            }
-        }
-        first.posts.forEach { post ->
-            if (post.floor > 1 && post.id > 0uL && post.threadId == threadId) postsById[post.id] = post
-        }
-        var repliesComplete = first.totalPage in 1..MAXIMUM_PAGES && first.currentPage == 1 &&
-            (first.totalPage > 1 || !first.hasMore)
-        val targetPage = first.totalPage.coerceIn(1, MAXIMUM_PAGES)
-        for (pageNumber in 2..targetPage) {
-            val page = attemptSavedThreadRequest {
-                repositories.thread.page(
-                    threadId = threadId,
-                    page = pageNumber,
-                    forumId = forum.id.takeIf { it > 0 },
-                    sort = ThreadReplySort.Ascending,
-                    account = activeAccount,
-                )
-            }
-            if (page == null || page.thread.id != threadId || page.currentPage != pageNumber) {
-                repliesComplete = false
-                continue
-            }
-            page.posts.forEach { post ->
-                if (post.floor > 1 && post.id > 0uL && post.threadId == threadId) postsById[post.id] = post
-            }
-        }
-
-        val orderedPosts = postsById.values.sortedWith(compareBy<Post> { it.floor }.thenBy { it.id })
-        if (orderedPosts.count { it.floor > 1 } < first.thread.replyCount.coerceAtLeast(0)) {
-            repliesComplete = false
-        }
-        var subpostsComplete = true
-        val savedPosts = orderedPosts.map { post ->
-            val known = baseline.posts.firstOrNull { it.post.id == post.id && it.post.floor == post.floor }
-                ?.subposts.orEmpty()
-            val captured = loadAllSubposts(forum.id, post, activeAccount, known)
-            if (!captured.complete) subpostsComplete = false
-            SavedThreadPostSnapshot(post.copy(previewSubposts = emptyList()), captured.values)
-        }
-        return baseline.copy(
-            thread = first.thread,
-            forum = forum,
-            posts = savedPosts,
-            replyCaptureComplete = repliesComplete,
-            subpostCaptureComplete = subpostsComplete,
-        )
-    }
-
-    private suspend fun loadAllSubposts(
-        forumId: Long,
-        post: Post,
-        activeAccount: Account?,
-        knownSubposts: List<Subpost>,
-    ): CapturedSubposts {
-        val values = linkedMapOf<ULong, Subpost>()
-        (knownSubposts + post.previewSubposts).forEach { subpost ->
-            if (subpost.id > 0uL && subpost.floor > 0 && subpost.id !in values) {
-                values[subpost.id] = subpost
-            }
-        }
-        if (post.subpostCount <= values.size) return CapturedSubposts(values.sortedSubposts(), complete = true)
-        if (post.id == 0uL || forumId <= 0) return CapturedSubposts(values.sortedSubposts(), complete = false)
-        val first = attemptSavedThreadRequest {
-            repositories.thread.subposts(
-                threadId = post.threadId,
-                postId = post.id,
-                forumId = forumId,
-                page = 1,
-                account = activeAccount,
-            )
-        } ?: return CapturedSubposts(values.sortedSubposts(), complete = false)
-        var complete = first.totalPage in 1..MAXIMUM_PAGES && first.currentPage == 1 &&
-            (first.totalPage > 1 || !first.hasMore)
-        first.subposts.forEach { subpost ->
-            if (subpost.id > 0uL && subpost.floor > 0) values[subpost.id] = subpost
-        }
-        val targetPage = first.totalPage.coerceIn(1, MAXIMUM_PAGES)
-        for (pageNumber in 2..targetPage) {
-            val page = attemptSavedThreadRequest {
-                repositories.thread.subposts(
-                    threadId = post.threadId,
-                    postId = post.id,
-                    forumId = forumId,
-                    page = pageNumber,
-                    account = activeAccount,
-                )
-            }
-            if (page == null || page.currentPage != pageNumber) {
-                complete = false
-                continue
-            }
-            page.subposts.forEach { subpost ->
-                if (subpost.id > 0uL && subpost.floor > 0) values[subpost.id] = subpost
-            }
-        }
-        if (values.size < maxOf(post.subpostCount, post.previewSubposts.size)) {
-            complete = false
-        }
-        return CapturedSubposts(values.sortedSubposts(), complete)
-    }
-
     private companion object {
-        const val MAXIMUM_PAGES = 10_000
         const val CURRENT_METADATA_VERSION = 1
     }
-
-    private data class CapturedSubposts(val values: List<Subpost>, val complete: Boolean)
 }
 
 internal fun savedThreadBaseline(
@@ -595,8 +468,12 @@ internal fun savedThreadBaseline(
         forum = forum,
         posts = savedPosts,
         savedAtMilliseconds = savedAtMilliseconds,
-        replyCaptureComplete = !page.hasMore && savedReplyCount >= page.thread.replyCount.coerceAtLeast(0),
-        subpostCaptureComplete = savedPosts.all { it.subposts.size >= it.post.subpostCount.coerceAtLeast(0) },
+        replyCaptureComplete = !page.pageNumberInferred && !page.hasMore &&
+            savedReplyCount >= page.thread.replyCount.coerceAtLeast(0),
+        subpostCaptureComplete = savedPosts.all { saved ->
+            if (saved.post.subpostCount > 0) saved.subposts.size >= saved.post.subpostCount
+            else saved.subposts.isEmpty()
+        },
         mediaCaptureComplete = requestedMode == SavedThreadMediaMode.TextOnly,
     )
 }
@@ -606,9 +483,6 @@ private fun List<Subpost>.validSubposts(): List<Subpost> = asSequence()
     .distinctBy(Subpost::id)
     .sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
     .toList()
-
-private fun LinkedHashMap<ULong, Subpost>.sortedSubposts(): List<Subpost> =
-    values.sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
 
 private val SavedThreadSnapshot.contentItemCount: Long
     get() = posts.size.toLong() + posts.sumOf { it.subposts.size.toLong() }
@@ -667,7 +541,7 @@ private fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity
     metadataVersion = 1,
 )
 
-private fun dev.infinityf4p.tiebapure.core.model.ThreadPage.mainPostResolved(): Post? =
+internal fun ThreadPage.mainPostResolved(): Post? =
     mainPost ?: posts.firstOrNull { it.floor == 1 }
 
 private fun SavedThreadMetadata.toListItem(): SavedThreadListItem {

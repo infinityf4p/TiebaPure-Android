@@ -94,7 +94,8 @@ class DefaultTiebaReadService(
             includeStoken = true,
             headers = mapOf("User-Agent" to "tieba/${TiebaClientVersion.ThreadRead.value}"),
         )
-        return TiebaProtoMapper.threadPage(transport.protobuf(request, PbPageResponseOuterClass.PbPageResponse.parser()))
+        val response = transport.protobuf(request, PbPageResponseOuterClass.PbPageResponse.parser())
+        return TiebaProtoMapper.threadPage(response, requestedPage = page)
     }
 
     override suspend fun subposts(

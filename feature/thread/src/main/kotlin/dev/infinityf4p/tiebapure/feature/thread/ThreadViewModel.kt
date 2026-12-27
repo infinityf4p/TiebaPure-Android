@@ -170,10 +170,9 @@ class ThreadViewModel(
         loadSubposts(current.currentPage + 1)
     }
 
-    fun retrySubposts() {
-        val current = mutableState.value.subposts ?: return
-        loadSubposts(if (current.items.isEmpty()) 1 else current.currentPage + 1)
-    }
+    // Only successful requests advance currentPage, including fully filtered pages.
+    // On an initial failure currentPage is still zero.
+    fun retrySubposts() = loadMoreSubposts()
 
     fun readingPositionRestored() {
         mutableState.update { it.copy(readingPositionToRestore = null) }

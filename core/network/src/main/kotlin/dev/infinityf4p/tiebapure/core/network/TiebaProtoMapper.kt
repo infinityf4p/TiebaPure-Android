@@ -63,7 +63,7 @@ object TiebaProtoMapper {
         )
     }
 
-    fun threadPage(response: PbPageResponseOuterClass.PbPageResponse): ThreadPage {
+    fun threadPage(response: PbPageResponseOuterClass.PbPageResponse, requestedPage: Int): ThreadPage {
         validate(response.error)
         if (!response.hasData()) throw TiebaApiException.EmptyResponse
         val data = response.data
@@ -87,15 +87,19 @@ object TiebaProtoMapper {
         fun mapPost(raw: ProtoPost) = enrichAuthorIp(post(raw, authors, mappedThread.id), mappedThread)
         val posts = data.postListList.mapNotNull { row -> row.takeIf(::isVisiblePost)?.let(::mapPost) }
         val mainPost = rawMain?.let(::mapPost)
+        // Opening a particular floor can jump ahead. A missing or stale
+        // current_page on ordinary pagination must not rewind the reader.
+        val current = maxOf(requestedPage, data.page.currentPage)
         return ThreadPage(
             thread = mappedThread,
             forum = forum,
             mainPost = mainPost,
             posts = posts,
-            currentPage = data.page.currentPage,
+            currentPage = current,
             totalPage = data.page.totalPage,
-            hasMore = data.page.currentPage < data.page.totalPage || data.page.hasMore != 0,
+            hasMore = current < Int.MAX_VALUE && (current < data.page.totalPage || data.page.hasMore != 0),
             isCollected = data.thread.collectStatus != 0,
+            pageNumberInferred = current != data.page.currentPage,
         )
     }
 
@@ -125,6 +129,7 @@ object TiebaProtoMapper {
             currentPage = current,
             totalPage = data.page.totalPage,
             hasMore = hasMore && current < Int.MAX_VALUE,
+            pageNumberInferred = current != data.page.currentPage,
         )
     }
 
@@ -148,7 +153,7 @@ object TiebaProtoMapper {
         val forums = proto.likeForumList.mapNotNull { item ->
             val name = item.forumName.trim()
             if (name.isEmpty()) null else Forum(
-                id = item.forumId.toLong(),
+                id = item.forumId,
                 name = name,
                 displayName = displayForumName(name),
             )

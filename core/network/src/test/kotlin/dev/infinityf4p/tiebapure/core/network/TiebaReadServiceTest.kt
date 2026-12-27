@@ -13,11 +13,14 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import okio.Buffer
 import tieba.ErrorOuterClass.Error
+import tieba.PageOuterClass.Page
 import tieba.PbContentOuterClass.PbContent
 import tieba.Personalized
 import tieba.ThreadInfoOuterClass.ThreadInfo
 import tieba.UserOuterClass.User
 import tieba.frsPage.FrsPage
+import tieba.pbPage.PbPageResponseOuterClass.PbPageResponse
+import tieba.pbPage.PbPageResponseOuterClass.PbPageResponseData
 import tiebapure.profile.UserProfile as ProfileProtocol
 
 class TiebaReadServiceTest {
@@ -101,6 +104,26 @@ class TiebaReadServiceTest {
         assertEquals("同济学子和谐有爱的网络大家庭~", info.introduction)
         assertEquals("教育", info.primaryCategory)
         assertEquals("华东地区高等院校", info.secondaryCategory)
+    }
+
+    @Test
+    fun threadPaginationAdvancesPastMissingOrStaleServerPagesAndKeepsTargetPage() = withServer { server, client ->
+        val service = DefaultTiebaReadService(TiebaTransport(client), testRequestBuilder())
+        fun page(requested: Int, reported: Int, total: Int, more: Int = 0, postId: ULong? = null): Pair<Int, Boolean> {
+            val data = PbPageResponseData.newBuilder()
+                .setThread(ThreadInfo.newBuilder().setId(42))
+                .setPage(Page.newBuilder().setCurrentPage(reported).setTotalPage(total).setHasMore(more))
+            val response = PbPageResponse.newBuilder().setData(data).build()
+            server.enqueue(MockResponse.Builder().body(Buffer().write(response.toByteArray())).build())
+            val result = runBlocking { service.thread(null, 42, requested, postId = postId) }
+            assertEquals(reported < requested, result.pageNumberInferred)
+            return result.currentPage to result.hasMore
+        }
+        assertEquals(2 to true, page(2, 0, 3))
+        assertEquals(3 to false, page(3, 1, 3))
+        assertEquals(7 to true, page(1, 7, 10, postId = 123u))
+        assertEquals(2 to true, page(2, 2, 0, more = 1))
+        assertEquals(Int.MAX_VALUE to false, page(1, Int.MAX_VALUE, 0, more = 1))
     }
 
     @Test

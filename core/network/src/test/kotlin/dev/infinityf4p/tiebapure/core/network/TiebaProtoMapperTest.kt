@@ -27,8 +27,10 @@ class TiebaProtoMapperTest {
         )
         assertEquals(29, mapped(1).subposts.size)
         assertTrue(mapped(1).hasMore)
+        assertEquals(false, mapped(1).pageNumberInferred)
         page.clearCurrentPage()
         assertEquals(2, mapped(2).currentPage)
+        assertTrue(mapped(2).pageNumberInferred)
         assertEquals(false, mapped(2).hasMore)
     }
 
@@ -79,7 +81,7 @@ class TiebaProtoMapperTest {
         val response = PbPageResponse.parseFrom(wire.decodeHex().toByteArray())
         assertEquals("advertisement_test1", response.data.getPostList(0).advertisement.advertisementId)
         assertTrue(response.data.getPostList(1).hasAdvertisement())
-        val posts = TiebaProtoMapper.threadPage(response).posts
+        val posts = TiebaProtoMapper.threadPage(response, requestedPage = 1).posts
         assertEquals(listOf(9, 18, 50, 52), posts.map { it.floor })
         val ninth = posts.single { it.floor == 9 }
         assertEquals("reply", ninth.contentPreview)

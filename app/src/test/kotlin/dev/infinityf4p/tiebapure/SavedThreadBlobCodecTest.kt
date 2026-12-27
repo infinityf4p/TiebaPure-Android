@@ -108,6 +108,18 @@ class SavedThreadBlobCodecTest {
     }
 
     @Test
+    fun inferredPageCannotCertifyACompleteOfflineCopy() {
+        val source = saveSource(replyCount = 1)
+        val baseline = savedThreadBaseline(
+            source.copy(page = source.page.copy(pageNumberInferred = true)),
+            1_800_000_000_000,
+            SavedThreadMediaMode.TextOnly,
+        ).validated()
+        assertFalse(baseline.replyCaptureComplete)
+        assertEquals(1, baseline.replyCount)
+    }
+
+    @Test
     fun visibleMainPostWithoutPostIdCanStillBeSaved() {
         val source = saveSource(replyCount = 0).let { original ->
             original.copy(
