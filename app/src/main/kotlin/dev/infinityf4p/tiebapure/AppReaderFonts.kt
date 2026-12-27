@@ -3,6 +3,7 @@ package dev.infinityf4p.tiebapure
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.system.Os
 import androidx.core.net.toUri
@@ -17,6 +18,8 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,17 +53,15 @@ class AppReaderFontStore(private val context: Context) {
             } else {
                 discoverStoredFonts()
             }
-            val valid = decoded.distinctBy(ImportedReaderFont::id)
-                .take(MAXIMUM_FONTS)
-                .mapNotNull(::validateStoredFont)
-            val validIDs = valid.map(ImportedReaderFont::id).toSet()
+            val loaded = decoded.asSequence().mapNotNull { entry ->
+                validateStoredFont(entry)?.let { entry to it }
+            }.distinctBy { it.first.id }.take(MAXIMUM_FONTS).toList()
+            val valid = loaded.map { it.first }
+            val validIDs = valid.map { it.id }.toSet()
             mutableEntries.value.filter { it.id !in validIDs }.forEach {
                 ReaderTypefaceRegistry.unregister(it.id)
             }
-            valid.forEach { entry ->
-                val file = File(root, "${entry.id}.${entry.fileExtension}")
-                ReaderTypefaceRegistry.register(entry.id, Typeface.createFromFile(file))
-            }
+            loaded.forEach { (entry, typeface) -> ReaderTypefaceRegistry.register(entry.id, typeface) }
             if (catalogNeedsRewrite || valid != decoded) runCatching { writeCatalog(valid) }
             val referenced = valid.map { "${it.id}.${it.fileExtension}" }.toSet()
             root.listFiles().orEmpty()
@@ -80,65 +81,67 @@ class AppReaderFontStore(private val context: Context) {
             val displayFileName = queryDisplayName(uri)
             val extension = displayFileName.substringAfterLast('.', "").lowercase()
             require(extension in ALLOWED_EXTENSIONS) { "请选择 TTF 或 OTF 字体文件。" }
-            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var total = 0
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    check(total <= MAXIMUM_FONT_BYTES) { "字体文件超过 20 MB，未导入。" }
-                    output.write(buffer, 0, count)
-                }
-                output.toByteArray()
-            } ?: error("无法读取这个字体文件。")
-            check(bytes.isNotEmpty()) { "字体文件为空。" }
-            val id = sha256(bytes)
-            mutableEntries.value.firstOrNull { it.id == id }?.let { return@withContext it }
-            check(mutableEntries.value.size < MAXIMUM_FONTS) { "最多导入 20 个字体。" }
-
             val staging = File(root, ".staging-${UUID.randomUUID()}.$extension")
-            val final = File(root, "$id.$extension")
-            var committedNewFile = false
             try {
-                FileOutputStream(staging).use { output ->
-                    output.write(bytes)
-                    output.fd.sync()
-                }
-                restrictToOwner(staging)
-                val typeface = Typeface.createFromFile(staging)
-                if (!final.exists()) {
-                    if (!staging.renameTo(final)) {
-                        staging.copyTo(final, overwrite = false)
-                        check(staging.delete()) { "无法完成字体文件写入。" }
-                    }
-                    committedNewFile = true
-                } else {
-                    check(final.length() == bytes.size.toLong() && sha256(final) == id) {
-                        "字体文件摘要冲突。"
-                    }
-                    staging.delete()
-                }
-                restrictToOwner(final)
+                val id = stageFont(uri, staging)
+                mutableEntries.value.firstOrNull { it.id == id }?.let { return@withContext it }
+                check(mutableEntries.value.size < MAXIMUM_FONTS) { "最多导入 20 个字体。" }
+                val typeface = checkNotNull(decodeFont(staging)) { "无法识别这个字体文件。" }
                 val entry = ImportedReaderFont(
                     id = id,
                     displayName = sanitizeDisplayName(displayFileName),
                     fileExtension = extension,
-                    byteCount = bytes.size.toLong(),
+                    byteCount = staging.length(),
                 )
-                val updated = (mutableEntries.value + entry).distinctBy(ImportedReaderFont::id)
-                writeCatalog(updated)
+                val updated = mutableEntries.value + entry
+                val final = File(root, "$id.$extension")
+                currentCoroutineContext().ensureActive()
+                val existing = final.exists()
+                if (existing) {
+                    check(final.length() == entry.byteCount && sha256(final) == id) {
+                        "字体文件摘要冲突。"
+                    }
+                } else {
+                    Os.rename(staging.absolutePath, final.absolutePath)
+                }
+                try {
+                    writeCatalog(updated)
+                } catch (error: Throwable) {
+                    if (!existing) final.delete()
+                    throw error
+                }
                 ReaderTypefaceRegistry.register(id, typeface)
                 mutableEntries.value = updated
                 mutableRevision.value += 1
                 entry
-            } catch (error: Throwable) {
+            } finally {
                 staging.delete()
-                if (committedNewFile) final.delete()
-                throw IllegalStateException(error.message ?: "字体导入失败。", error)
             }
         }
+    }
+
+    private suspend fun stageFont(uri: Uri, staging: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val source = checkNotNull(context.contentResolver.openInputStream(uri)) { "无法读取这个字体文件。" }
+        source.use { input ->
+            FileOutputStream(staging).use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    check(total <= MAXIMUM_FONT_BYTES) { "字体文件超过 20 MB，未导入。" }
+                    digest.update(buffer, 0, count)
+                    output.write(buffer, 0, count)
+                }
+                check(total > 0) { "字体文件为空。" }
+                output.fd.sync()
+            }
+        }
+        restrictToOwner(staging)
+        return digest.digest().toHex()
     }
 
     suspend fun remove(id: String) = mutex.withLock {
@@ -180,7 +183,7 @@ class AppReaderFontStore(private val context: Context) {
         return withoutExtension.ifBlank { "自定义字体" }
     }
 
-    private fun validateStoredFont(entry: ImportedReaderFont): ImportedReaderFont? {
+    private fun validateStoredFont(entry: ImportedReaderFont): Typeface? {
         if (!entry.id.matches(DIGEST_PATTERN) || entry.fileExtension !in ALLOWED_EXTENSIONS ||
             entry.byteCount !in 1..MAXIMUM_FONT_BYTES.toLong() ||
             entry.displayName.isBlank() || entry.displayName.length > 100
@@ -189,7 +192,18 @@ class AppReaderFontStore(private val context: Context) {
         if (!file.isFile || file.canonicalFile.parentFile != root.canonicalFile ||
             file.length() != entry.byteCount || sha256(file) != entry.id
         ) return null
-        return runCatching { Typeface.createFromFile(file); entry }.getOrNull()
+        return decodeFont(file)
+    }
+
+    // createFromFile may silently substitute the default face for an unreadable font.
+    private fun decodeFont(file: File): Typeface? = try {
+        if (Build.VERSION.SDK_INT >= 26) {
+            Typeface.Builder(file).build()
+        } else {
+            Typeface.createFromFile(file).takeUnless { it === Typeface.DEFAULT }
+        }
+    } catch (_: RuntimeException) {
+        null
     }
 
     private fun discoverStoredFonts(): List<ImportedReaderFont> = root.listFiles().orEmpty()
@@ -198,9 +212,8 @@ class AppReaderFontStore(private val context: Context) {
             val extension = file.extension.lowercase()
             val id = file.nameWithoutExtension.lowercase()
             if (extension !in ALLOWED_EXTENSIONS || !id.matches(DIGEST_PATTERN) ||
-                file.length() !in 1..MAXIMUM_FONT_BYTES.toLong() || sha256(file) != id
+                file.length() !in 1..MAXIMUM_FONT_BYTES.toLong()
             ) return@mapNotNull null
-            runCatching { Typeface.createFromFile(file) }.getOrNull() ?: return@mapNotNull null
             ImportedReaderFont(
                 id = id,
                 displayName = "自定义字体 ${id.take(8)}",
@@ -208,11 +221,10 @@ class AppReaderFontStore(private val context: Context) {
                 byteCount = file.length(),
             )
         }
-        .distinctBy(ImportedReaderFont::id)
-        .take(MAXIMUM_FONTS)
 
     private fun readCatalog(): List<ImportedReaderFont> {
         if (!catalog.exists()) return emptyList()
+        check(catalog.length() <= MAXIMUM_CATALOG_BYTES) { "字体目录索引过大。" }
         val encoded = catalog.readBytes()
         check(encoded.size in (CHECKSUM_BYTES + 8)..MAXIMUM_CATALOG_BYTES) { "字体目录索引无效。" }
         val payload = encoded.copyOfRange(0, encoded.size - CHECKSUM_BYTES)
@@ -250,18 +262,18 @@ class AppReaderFontStore(private val context: Context) {
         }
         check(payload.size + CHECKSUM_BYTES <= MAXIMUM_CATALOG_BYTES)
         val temporary = File(root, ".staging-catalog-${UUID.randomUUID()}")
-        FileOutputStream(temporary).use { output ->
-            output.write(payload)
-            output.write(digest(payload))
-            output.fd.sync()
-        }
-        restrictToOwner(temporary)
         try {
+            FileOutputStream(temporary).use { output ->
+                output.write(payload)
+                output.write(digest(payload))
+                output.fd.sync()
+            }
+            // A same-directory rename preserves permissions. Do all fallible setup before publishing.
+            restrictToOwner(temporary)
             Os.rename(temporary.absolutePath, catalog.absolutePath)
         } finally {
             temporary.delete()
         }
-        restrictToOwner(catalog)
     }
 
     private fun restrictToOwner(file: File) {
@@ -282,7 +294,6 @@ class AppReaderFontStore(private val context: Context) {
         digest.digest().toHex()
     }
 
-    private fun sha256(bytes: ByteArray): String = digest(bytes).toHex()
     private fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
     private fun ByteArray.toHex(): String = joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
