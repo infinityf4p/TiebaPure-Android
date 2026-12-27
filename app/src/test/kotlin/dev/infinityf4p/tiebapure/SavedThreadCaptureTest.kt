@@ -81,6 +81,31 @@ class SavedThreadCaptureTest {
     }
 
     @Test
+    fun reportedTotalIncludesMainPostAndChildrenButMissingFloorsStillMatter() = runTest {
+        val source = Pages()
+        // pb/page counts 1 main post + 1 reply + 35 children.
+        source.pages[1] = first.copy(thread = first.thread.copy(replyCount = 37))
+        assertFalse(source.capture().isPartial)
+
+        source.pages[1] = first.copy(thread = first.thread.copy(replyCount = 38))
+        val missing = source.capture()
+        assertFalse(missing.replyCaptureComplete)
+        assertTrue(missing.subpostCaptureComplete)
+    }
+
+    @Test
+    fun missingChildrenDoNotDoubleReportMissingParentFloors() = runTest {
+        val source = Pages()
+        source.pages[1] = first.copy(thread = first.thread.copy(replyCount = 37))
+        source.children.remove(2)
+        val snapshot = source.capture()
+        assertEquals(29, snapshot.subpostCount)
+        assertTrue(snapshot.replyCaptureComplete)
+        assertFalse(snapshot.subpostCaptureComplete)
+        assertEquals("部分楼中楼未保存", savedThreadIncompleteContent(snapshot))
+    }
+
+    @Test
     fun savesUnnumberedRepliesInPageOrderEvenIfPreviewsAreRankedDifferently() = runTest {
         val source = Pages()
         val all = nested(1..35).reversed().map { it.copy(floor = 0) }

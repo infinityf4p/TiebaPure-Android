@@ -35,7 +35,7 @@ internal class SavedThreadCapture(
                 postsById[id] = post
             }
         }
-        var repliesComplete = capturePages(first, fetch = { number ->
+        val repliesComplete = capturePages(first, fetch = { number ->
             repository.page(
                 threadId = threadId,
                 page = number,
@@ -52,9 +52,6 @@ internal class SavedThreadCapture(
         }
 
         val orderedPosts = postsById.values.sortedWith(compareBy<Post> { it.floor }.thenBy { it.id })
-        if (orderedPosts.count { it.floor > 1 } < first.thread.replyCount.coerceAtLeast(0)) {
-            repliesComplete = false
-        }
         var subpostsComplete = true
         val savedPosts = orderedPosts.map { post ->
             val known = knownById[post.id]?.takeIf { it.post.floor == post.floor }?.subposts.orEmpty()
@@ -66,7 +63,7 @@ internal class SavedThreadCapture(
             thread = first.thread,
             forum = forum,
             posts = savedPosts,
-            replyCaptureComplete = repliesComplete,
+            replyCaptureComplete = repliesComplete && savedPosts.coversThreadTotal(first.thread.replyCount),
             subpostCaptureComplete = subpostsComplete,
         )
     }

@@ -462,14 +462,13 @@ internal fun savedThreadBaseline(
             displayName = page.thread.forumName?.let { if (it.endsWith("吧")) it else "${it}吧" } ?: "未知贴吧",
             avatarUrl = page.thread.forumAvatarUrl,
         )
-    val savedReplyCount = savedPosts.count { it.post.floor > 1 }
     return SavedThreadSnapshot(
         thread = page.thread,
         forum = forum,
         posts = savedPosts,
         savedAtMilliseconds = savedAtMilliseconds,
         replyCaptureComplete = !page.pageNumberInferred && !page.hasMore &&
-            savedReplyCount >= page.thread.replyCount.coerceAtLeast(0),
+            page.currentPage == 1 && page.totalPage == 1 && savedPosts.coversThreadTotal(page.thread.replyCount),
         subpostCaptureComplete = savedPosts.all { saved ->
             if (saved.post.subpostCount > 0) saved.subposts.size >= saved.post.subpostCount
             else saved.subposts.isEmpty()
@@ -477,6 +476,11 @@ internal fun savedThreadBaseline(
         mediaCaptureComplete = requestedMode == SavedThreadMediaMode.TextOnly,
     )
 }
+
+// pb/page replyNum includes the main post and nested replies. Attribute a
+// missing child to its own capture status, not also to a missing parent floor.
+internal fun List<SavedThreadPostSnapshot>.coversThreadTotal(reported: Int): Boolean =
+    sumOf { 1L + maxOf(it.post.subpostCount, it.subposts.size) } >= reported.toLong()
 
 // A missing child floor defaults to zero on pb/floor. The ID must still be valid.
 internal fun Subpost.isValidForSnapshot(): Boolean = id > 0uL && floor >= 0
@@ -505,8 +509,8 @@ private fun SavedThreadSnapshot.mainPostOnly(): SavedThreadSnapshot {
                 subposts = emptyList(),
             ),
         ),
-        replyCaptureComplete = thread.replyCount <= 0,
-        subpostCaptureComplete = main.post.subpostCount <= 0,
+        replyCaptureComplete = replyCaptureComplete && posts.size == 1,
+        subpostCaptureComplete = main.post.subpostCount <= 0 && main.subposts.isEmpty(),
     )
 }
 

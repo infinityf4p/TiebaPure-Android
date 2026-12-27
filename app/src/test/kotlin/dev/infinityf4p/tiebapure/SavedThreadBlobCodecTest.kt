@@ -130,6 +130,22 @@ class SavedThreadBlobCodecTest {
     }
 
     @Test
+    fun singlePageBaselineCountsMainPostAndNestedReplyInReportedTotal() {
+        val source = saveSource(replyCount = 3)
+        fun baseline(page: ThreadPage) = savedThreadBaseline(
+            source.copy(page = page), 1_800_000_000_000, SavedThreadMediaMode.TextOnly,
+        ).validated()
+
+        val page = source.page.copy(totalPage = 1, hasMore = false)
+        val complete = baseline(page)
+        assertFalse(complete.isPartial)
+        assertEquals(1, complete.replyCount)
+        assertEquals(1, complete.subpostCount)
+        assertFalse(baseline(page.copy(thread = page.thread.copy(replyCount = 4))).replyCaptureComplete)
+        assertFalse(baseline(page.copy(currentPage = 2, totalPage = 2)).replyCaptureComplete)
+    }
+
+    @Test
     fun inferredPageCannotCertifyACompleteOfflineCopy() {
         val source = saveSource(replyCount = 1)
         val baseline = savedThreadBaseline(
