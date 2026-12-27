@@ -350,7 +350,8 @@ fun ContentComposerScreen(
             dismissButton = { TextButton(onClick = onCancel) { Text("关闭编辑器") } },
         )
     }
-    state.errorMessage?.let { message ->
+    val failure = (state.submission as? ComposerSubmissionState.Failed)?.message
+    (state.errorMessage ?: failure)?.let { message ->
         AlertDialog(
             onDismissRequest = onDismissError,
             title = { Text("无法继续") },
@@ -505,7 +506,7 @@ private fun SubmissionStatus(state: ComposerSubmissionState) {
         is ComposerSubmissionState.Sent -> StatusText("发送成功")
         is ComposerSubmissionState.VerificationRequired -> StatusText("贴吧要求额外安全验证，内容未再次发送。")
         is ComposerSubmissionState.OutcomeUnknown -> Unit
-        is ComposerSubmissionState.Failed -> StatusText(state.message)
+        is ComposerSubmissionState.Failed -> Unit
     }
 }
 
