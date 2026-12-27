@@ -1,6 +1,6 @@
 package dev.infinityf4p.tiebapure.core.media
 
-import android.net.Uri
+import androidx.core.net.toUri
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -18,7 +18,7 @@ object OfflineMediaPolicy {
     }
 
     fun resolve(rawUrl: String?): File? {
-        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+        val uri = runCatching { rawUrl?.toUri() }.getOrNull() ?: return null
         if (uri.scheme != "file" || uri.query != null || uri.fragment != null) return null
         val path = uri.path?.takeIf(String::isNotBlank) ?: return null
         val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null

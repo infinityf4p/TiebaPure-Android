@@ -101,9 +101,9 @@ data class ForumThreadsCallbacks(
 @Composable
 fun ForumThreadsRoute(
     viewModel: ForumThreadsViewModel,
+    modifier: Modifier = Modifier,
     callbacks: ForumThreadsCallbacks = ForumThreadsCallbacks(),
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     ForumThreadsScreen(
@@ -137,11 +137,11 @@ fun ForumThreadsScreen(
     onLoadMore: () -> Unit,
     onToggleForumFollow: () -> Unit,
     onDismissForumActionError: () -> Unit,
+    modifier: Modifier = Modifier,
     onToggleForumInfo: () -> Unit = {},
     onRetryForumInfo: () -> Unit = {},
     onRetry: () -> Unit = onRefresh,
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     if (uiState.forumActionError != null) {
         AlertDialog(

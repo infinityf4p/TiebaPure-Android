@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1331,13 +1332,13 @@ private fun readableMessage(error: Throwable): String =
     error.message?.takeIf(String::isNotBlank) ?: "操作失败，请稍后重试。"
 
 private fun openPublicLink(context: Context, rawUrl: String) {
-    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+    val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return
     if (uri.scheme != "https") return
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
 }
 
 private fun sharePublicLink(context: Context, rawUrl: String) {
-    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+    val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return
     if (uri.scheme != "https" || uri.host != "tieba.baidu.com") return
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"

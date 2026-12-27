@@ -162,9 +162,6 @@ fun ContentComposerRoute(
 @Composable
 fun ContentComposerScreen(
     state: ComposerUiState,
-    submissionCapability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled,
-    modifier: Modifier = Modifier,
-    isReadingImages: Boolean = false,
     onTitleChange: (String) -> Unit,
     onBodyChange: (String) -> Unit,
     onPickImages: () -> Unit,
@@ -180,6 +177,9 @@ fun ContentComposerScreen(
     onDismissError: () -> Unit,
     onAcknowledgeDraftCleanupWarning: () -> Unit,
     onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    submissionCapability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled,
+    isReadingImages: Boolean = false,
 ) {
     var showDrafts by remember { mutableStateOf(false) }
     var showEmoticons by remember { mutableStateOf(false) }

@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.system.Os
+import androidx.core.net.toUri
 import dev.infinityf4p.tiebapure.core.designsystem.ReaderTypefaceRegistry
 import dev.infinityf4p.tiebapure.core.model.ImportedReaderFont
 import java.io.ByteArrayInputStream
@@ -75,7 +76,7 @@ class AppReaderFontStore(private val context: Context) {
         withContext(Dispatchers.IO) {
             check(mutableReady.value) { "字体目录仍在初始化，请稍后重试。" }
             prepareRoot()
-            val uri = Uri.parse(uriValue)
+            val uri = uriValue.toUri()
             val displayFileName = queryDisplayName(uri)
             val extension = displayFileName.substringAfterLast('.', "").lowercase()
             require(extension in ALLOWED_EXTENSIONS) { "请选择 TTF 或 OTF 字体文件。" }

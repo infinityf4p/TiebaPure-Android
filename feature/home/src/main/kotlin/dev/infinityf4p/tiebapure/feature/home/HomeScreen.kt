@@ -79,10 +79,10 @@ import kotlin.math.exp
 @Composable
 fun HomeRoute(
     viewModel: HomeViewModel,
+    modifier: Modifier = Modifier,
     callbacks: HomeCallbacks = HomeCallbacks(),
     programmaticRefreshRequest: Long = 0L,
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     HomeScreen(
@@ -104,10 +104,10 @@ fun HomeScreen(
     callbacks: HomeCallbacks,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
     onRetry: () -> Unit = onRefresh,
     programmaticRefreshRequest: Long = 0L,
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val pullToRefreshState = rememberPullToRefreshState()

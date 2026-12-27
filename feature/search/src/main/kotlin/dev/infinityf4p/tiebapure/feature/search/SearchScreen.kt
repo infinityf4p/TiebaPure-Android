@@ -81,9 +81,9 @@ import java.util.Locale
 @Composable
 fun SearchRoute(
     viewModel: SearchViewModel,
+    modifier: Modifier = Modifier,
     callbacks: SearchCallbacks = SearchCallbacks(),
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     SearchScreen(
@@ -120,9 +120,9 @@ fun SearchScreen(
     onSelectSort: (SearchSort) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier,
     onRetry: () -> Unit = onRefresh,
     mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
-    modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {

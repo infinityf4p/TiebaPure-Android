@@ -337,11 +337,11 @@ private fun SettingsSwitchRow(
 @Composable
 fun ReadingSettingsScreen(
     preferences: ReadingPreferences,
-    readerFonts: List<ImportedReaderFont> = emptyList(),
+    onChange: (ReadingPreferences) -> Unit,
     modifier: Modifier = Modifier,
+    readerFonts: List<ImportedReaderFont> = emptyList(),
     statusMessage: String? = null,
     errorMessage: String? = null,
-    onChange: (ReadingPreferences) -> Unit,
     onImportFont: () -> Unit = {},
     onRemoveFont: (String) -> Unit = {},
 ) {

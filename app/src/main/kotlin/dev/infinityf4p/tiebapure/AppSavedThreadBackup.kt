@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import dev.infinityf4p.tiebapure.core.data.SavedThreadDao
 import dev.infinityf4p.tiebapure.core.data.SavedThreadEntity
 import java.io.BufferedInputStream
@@ -60,7 +61,7 @@ internal class AppSavedThreadBackupService(
         val manifest = encodeManifest(entities)
         sourceBytes += manifest.size
         check(sourceBytes <= MAXIMUM_ARCHIVE_BYTES)
-        val uri = Uri.parse(uriValue)
+        val uri = uriValue.toUri()
         val output = appContext.contentResolver.openOutputStream(uri, "w") ?: error("无法创建备份文件。")
         output.use { raw ->
             val counting = CountingOutputStream(BufferedOutputStream(raw))
@@ -86,7 +87,7 @@ internal class AppSavedThreadBackupService(
             val temporaryRoot = File(appContext.cacheDir, "saved-thread-import-${UUID.randomUUID()}")
             check(temporaryRoot.mkdir()) { "无法创建备份导入暂存目录。" }
             try {
-                val extractedNames = extractArchive(Uri.parse(uriValue), temporaryRoot)
+                val extractedNames = extractArchive(uriValue.toUri(), temporaryRoot)
                 val manifestFile = File(temporaryRoot, "manifest.bin")
                 val manifest = decodeManifest(manifestFile.readBytes())
                 val imported = manifest.map { item ->
