@@ -9,6 +9,7 @@ import dev.infinityf4p.tiebapure.core.model.ContentSubmissionReceipt
 import dev.infinityf4p.tiebapure.core.model.ContentSubmissionRequest
 import dev.infinityf4p.tiebapure.core.model.ContentSubmissionTarget
 import dev.infinityf4p.tiebapure.core.model.SubmissionVerificationChallenge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -179,10 +180,10 @@ class ComposerViewModel(
 
     fun requestSend(capability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled) {
         if (!acceptsSubmission(capability)) return
-        if (state.value.isBusy || state.value.submission !is ComposerSubmissionState.Idle) return
+        if (state.value.isBusy || state.value.showRiskConfirmation || state.value.submission !is ComposerSubmissionState.Idle) return
         val request = currentValidatedRequest() ?: return
-        pendingRequest = request
         if (!state.value.riskAcknowledged) {
+            pendingRequest = request
             mutableState.update { it.copy(showRiskConfirmation = true) }
             return
         }
@@ -191,7 +192,10 @@ class ComposerViewModel(
 
     fun confirmRiskAndSend(capability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled) {
         if (!acceptsSubmission(capability)) return
-        val request = pendingRequest ?: currentValidatedRequest() ?: return
+        val current = state.value
+        if (!current.showRiskConfirmation || current.isBusy || current.submission !is ComposerSubmissionState.Idle) return
+        val request = pendingRequest ?: return
+        pendingRequest = null
         mutableState.update { it.copy(riskAcknowledged = true, showRiskConfirmation = false) }
         submit(request)
     }
@@ -236,29 +240,36 @@ class ComposerViewModel(
     }
 
     private fun submit(request: ContentSubmissionRequest) {
-        if (state.value.submission is ComposerSubmissionState.Sending) return
+        // Reserve the write before launch and bind cleanup to the revision visible at send time.
+        val targetKey = composerTargetKey(request.target)
+        val revision = state.value.drafts.firstOrNull {
+            it.accountId == accountId && it.targetKey == targetKey
+        }?.storageRevision
+        mutableState.update { it.copy(submission = ComposerSubmissionState.Sending, errorMessage = null) }
         viewModelScope.launch {
-            mutableState.update { it.copy(submission = ComposerSubmissionState.Sending, errorMessage = null) }
-            runCatching { repository.submit(request) }
-                .onSuccess { result -> handleResult(result) }
-                .onFailure { error ->
-                    mutableState.update {
-                        it.copy(submission = ComposerSubmissionState.Failed(readableComposerError(error)))
-                    }
-                }
+            val result = try {
+                repository.submit(accountId, request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(submission = ComposerSubmissionState.Failed(readableComposerError(error))) }
+                return@launch
+            }
+            handleResult(result, targetKey, revision)
         }
     }
 
-    private suspend fun handleResult(result: ComposerSubmissionResult) {
+    private suspend fun handleResult(result: ComposerSubmissionResult, targetKey: String, revision: String?) {
         when (result) {
             is ComposerSubmissionResult.Success -> {
-                val targetKey = composerTargetKey(state.value.target)
-                val storageRevision = state.value.drafts.firstOrNull {
-                    it.accountId == accountId && it.targetKey == targetKey
-                }?.storageRevision
-                val cleanupFailed = runCatching { repository.deleteDraft(accountId, targetKey) }.isFailure
-                if (cleanupFailed) repository.scheduleDraftCleanup(accountId, targetKey, storageRevision)
-                pendingRequest = null
+                val cleanupFailed = revision != null && try {
+                    !repository.cleanupDraftIfRevisionMatches(accountId, targetKey, revision)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    true
+                }
+                if (cleanupFailed) repository.scheduleDraftCleanup(accountId, targetKey, revision)
                 mutableState.update {
                     it.copy(
                         submission = ComposerSubmissionState.Sent(result.receipt),

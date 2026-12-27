@@ -25,6 +25,29 @@ import org.junit.Test
 
 class AppComposerRepositoryTest {
     @Test
+    fun composerForAPreviousAccountCannotSendUsingTheActiveSession() = runTest {
+        val fixture = fixture(FakeDraftDao.UpsertBehavior.Success)
+        var submitCount = 0
+        val repository = AppComposerRepository.forTests(
+            MutableStateFlow(fixture.account),
+            fixture.dao,
+            AppDraftFileStore.forTests(fixture.directory),
+            submitContent = { _, _ ->
+                submitCount += 1
+                error("must not reach network")
+            },
+            submissionAllowed = { true },
+        )
+        try {
+            val result = runCatching { repository.submit("previous", fixture.draft.request) }
+            assertTrue(result.isFailure)
+            assertEquals(0, submitCount)
+        } finally {
+            fixture.directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun disabledReplySettingIsRecheckedBeforeNetworkSubmission() = runTest {
         val fixture = fixture(FakeDraftDao.UpsertBehavior.Success)
         var submitCount = 0
@@ -41,7 +64,7 @@ class AppComposerRepositoryTest {
         try {
             val request = ContentSubmissionRequest(fixture.draft.target, "", "body")
 
-            val result = runCatching { repository.submit(request) }
+            val result = runCatching { repository.submit(fixture.account.id, request) }
 
             assertTrue(result.exceptionOrNull()?.message?.contains("开启允许回帖") == true)
             assertEquals(0, submitCount)

@@ -366,7 +366,7 @@ class AppComposerRepository private constructor(
         }
     }
 
-    internal suspend fun cleanupDraftIfRevisionMatches(
+    override suspend fun cleanupDraftIfRevisionMatches(
         accountId: String,
         targetKey: String,
         storageRevision: String?,
@@ -400,7 +400,7 @@ class AppComposerRepository private constructor(
         runCatching { cleanupUnreferencedFiles() }
     }
 
-    override suspend fun submit(request: ContentSubmissionRequest): ComposerSubmissionResult {
+    override suspend fun submit(accountId: String, request: ContentSubmissionRequest): ComposerSubmissionResult {
         check(submissionAllowed(request.target.kind)) {
             if (request.target.kind == ContentSubmissionKind.NewThread) {
                 "请先在设置中开启允许发帖。"
@@ -409,6 +409,7 @@ class AppComposerRepository private constructor(
             }
         }
         val activeAccount = requireCurrentAccount(account)
+        require(activeAccount.id == accountId) { "登录账号已更换，请重新打开编辑器。" }
         ensureCurrentSession(account, activeAccount)
         return try {
             val receipt = submitContent(activeAccount, request)

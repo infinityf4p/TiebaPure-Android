@@ -5,6 +5,7 @@ import dev.infinityf4p.tiebapure.core.model.ContentSubmissionImage
 import dev.infinityf4p.tiebapure.core.model.ContentSubmissionTarget
 import dev.infinityf4p.tiebapure.core.model.ContentSubmissionReceipt
 import dev.infinityf4p.tiebapure.core.model.SubmissionVerificationChallenge
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +81,7 @@ class ComposerPolicyTest {
         )
         val target = ContentSubmissionTarget(ContentSubmissionKind.NewThread, 1, "测试")
         val result = repository.submit(
+            "account",
             dev.infinityf4p.tiebapure.core.model.ContentSubmissionRequest(target, "标题", "正文"),
         )
         assertTrue(result is ComposerSubmissionResult.OutcomeUnknown)
@@ -95,6 +97,79 @@ class ComposerPolicyTest {
         repository.deleteDraft("account", draft.targetKey)
         assertTrue(repository.drafts.value.isEmpty())
     }
+
+    @Test fun secondTapCannotQueueAnotherWriteBeforeTheDispatcherRuns() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FixtureComposerRepository(ComposerSubmissionResult.OutcomeUnknown("中断"))
+            val model = composer(repository)
+            model.requestSend()
+            model.requestSend()
+            advanceUntilIdle()
+            assertEquals(1, repository.submitCount)
+            assertTrue(model.state.value.submission is ComposerSubmissionState.OutcomeUnknown)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun discardedOrRepeatedConfirmationCannotSend() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FixtureComposerRepository(ComposerSubmissionResult.OutcomeUnknown("中断"))
+            val model = composer(repository, acknowledged = false)
+            model.requestSend()
+            model.dismissRiskConfirmation()
+            model.confirmRiskAndSend()
+            advanceUntilIdle()
+            assertEquals(0, repository.submitCount)
+
+            model.requestSend()
+            model.confirmRiskAndSend()
+            advanceUntilIdle()
+            model.confirmRiskAndSend()
+            advanceUntilIdle()
+            assertEquals(1, repository.submitCount)
+            assertTrue(model.state.value.submission is ComposerSubmissionState.OutcomeUnknown)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun delayedSuccessOnlyCleansTheDraftThatExistedAtSendTime() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val gate = CompletableDeferred<Unit>()
+            val repository = FixtureComposerRepository(
+                ComposerSubmissionResult.Success(ContentSubmissionReceipt(7, 9u)),
+            ).apply { submissionGate = gate }
+            val model = composer(repository)
+            val draft = ComposerDraft(
+                "account", model.state.value.target, "标题", "正文", emptyList(), 1,
+                storageRevision = "original",
+            )
+            repository.saveDraft(draft)
+            advanceUntilIdle()
+            model.requestSend()
+            advanceUntilIdle()
+            assertEquals(1, repository.submitCount)
+            val newer = draft.copy(body = "稍后再发", updatedAtEpochMillis = 2, storageRevision = "new")
+            repository.saveDraft(newer)
+            advanceUntilIdle()
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(model.state.value.submission is ComposerSubmissionState.Sent)
+            assertEquals(listOf(newer), repository.drafts.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun composer(repository: ComposerRepository, acknowledged: Boolean = true) =
+        ComposerViewModel(
+            "account", ContentSubmissionTarget(ContentSubmissionKind.NewThread, 1, "测试"), repository,
+            riskAcknowledged = acknowledged, initialTitle = "标题", initialBody = "正文",
+        )
 
     @Test fun viewModelDoesNotRetryUnknownOutcome() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -271,11 +346,13 @@ class ComposerPolicyTest {
                 ComposerSubmissionResult.Success(ContentSubmissionReceipt(7, 9u)),
             ).apply { deleteFailure = IllegalStateException("database busy") }
             val target = ContentSubmissionTarget(ContentSubmissionKind.NewThread, 1, "测试")
+            repository.saveDraft(ComposerDraft("account", target, "标题", "正文", emptyList(), 1, storageRevision = "old"))
             val viewModel = ComposerViewModel(
                 "account", target, repository, riskAcknowledged = true,
                 initialTitle = "标题", initialBody = "正文",
             )
 
+            advanceUntilIdle()
             viewModel.requestSend()
             advanceUntilIdle()
 
@@ -314,14 +391,28 @@ private class FixtureComposerRepository(
         drafts.value = drafts.value.filterNot { it.accountId == accountId && it.targetKey == targetKey }
     }
 
+    override suspend fun cleanupDraftIfRevisionMatches(
+        accountId: String, targetKey: String, storageRevision: String?,
+    ): Boolean {
+        if (storageRevision != null && drafts.value.any {
+                it.accountId == accountId && it.targetKey == targetKey && it.storageRevision == storageRevision
+            }
+        ) deleteDraft(accountId, targetKey)
+        return true
+    }
+
     override fun scheduleDraftCleanup(accountId: String, targetKey: String, storageRevision: String?) {
         cleanupScheduleCount += 1
     }
 
+    var submissionGate: CompletableDeferred<Unit>? = null
+
     override suspend fun submit(
+        accountId: String,
         request: dev.infinityf4p.tiebapure.core.model.ContentSubmissionRequest,
     ): ComposerSubmissionResult {
         submitCount += 1
+        submissionGate?.await()
         return results.removeFirst()
     }
 }
