@@ -68,15 +68,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import androidx.core.view.WindowCompat
 import dev.infinityf4p.tiebapure.core.data.AppAppearance
 import dev.infinityf4p.tiebapure.core.data.AppSettings
@@ -187,31 +184,6 @@ private enum class RootDestination(val route: String, val label: String) {
     Home("home", "首页"),
     Forums("forums", "进吧"),
     Me("me", "我的"),
-}
-
-private object Routes {
-    const val DetailEmpty = "detail-empty"
-    const val Search = "search"
-    const val SearchPattern = "$Search?query={query}"
-    const val ForumSearch = "search/forum/{forumName}"
-    const val Forum = "forum/{forumName}"
-    const val Thread = "thread/{threadId}?postId={postId}&initialDestination={initialDestination}"
-    const val Login = "login"
-    const val Settings = "settings"
-    const val Reading = "settings/reading"
-    const val Blocklist = "settings/blocklist"
-    const val About = "about"
-    const val History = "history"
-    const val SavedThreads = "saved-threads"
-    const val SavedThread = "saved-thread/{threadId}"
-    const val Favorites = "favorites"
-    const val Messages = "messages"
-    const val FollowingUpdates = "following-updates"
-    const val User = "user/{userId}/{userName}"
-    const val Relationships = "relationships/{userId}/{userName}/{kind}"
-    const val EditProfile = "edit-profile"
-    const val Composer =
-        "compose/{kind}/{forumId}/{forumName}/{threadId}/{parentPostId}/{parentFloor}/{subpostId}/{replyUserId}/{replyUserName}"
 }
 
 private const val ThreadCollectionResultKey = "thread-collection-result"
@@ -460,7 +432,7 @@ private fun AppNavigationHost(
     val context = LocalContext.current
     val account by container.account.collectAsStateWithLifecycle()
     val savedThreadEntries by container.savedThreads.entries.collectAsStateWithLifecycle(initialValue = emptyList())
-    val accountSessionKey = sessionViewModelKey(account)
+    val accountSessionKey = remember(account) { sessionViewModelKey(account) }
     val scope = rememberCoroutineScope()
     val versionName = remember(context) { appVersionName(context) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -584,7 +556,7 @@ private fun AppNavigationHost(
                                 threadRoute(it.id, initialDestination = ThreadInitialDestination.Replies),
                             )
                         },
-                        onOpenForum = { destinationNavController.navigate(forumRoute(it)) },
+                        onOpenForum = { destinationNavController.openForum(it) },
                         onOpenUser = { destinationNavController.navigate(userRoute(it)) },
                         onBlockForum = { forum ->
                             scope.launch {
@@ -637,7 +609,7 @@ private fun AppNavigationHost(
                     ForumHubRoute(
                         viewModel = hub,
                         onOpenForum = { forum ->
-                            destinationNavController.navigate(forumRoute(forum))
+                            destinationNavController.openForum(forum)
                         },
                     )
                 }
@@ -674,17 +646,8 @@ private fun AppNavigationHost(
                 }
             }
 
-            composable(
-                route = Routes.SearchPattern,
-                arguments = listOf(
-                    navArgument("query") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                ),
-            ) { entry ->
-                val initialKeyword = Uri.decode(entry.arguments?.getString("query").orEmpty())
+            composable(Routes.SearchPattern) { entry ->
+                val initialKeyword = searchKeywordFrom(entry)
                 SearchPage(
                     navController,
                     container.featureRepositories.search,
@@ -789,7 +752,7 @@ private fun AppNavigationHost(
                             )
                     },
                     onBack = { navController.popBackStack() },
-                    onForumClick = { navController.navigate(forumRoute(it)) },
+                    onForumClick = { navController.openForum(it) },
                     onOpenReplySettings = { navController.navigate(Routes.Settings) },
                     onReply = { reply ->
                         val target = container.featureRepositories.contentSubmissionTarget(threadId, reply)
@@ -874,7 +837,7 @@ private fun AppNavigationHost(
                                 ),
                             )
                         },
-                        onOpenForum = { navController.navigate(forumRoute(it)) },
+                        onOpenForum = { navController.openForum(it) },
                         onOpenThread = {
                             container.featureRepositories.rememberThreadSummary(it)
                             navController.navigate(threadRoute(it.id))
@@ -989,7 +952,7 @@ private fun AppNavigationHost(
                     repository = container.savedThreads,
                     readingPreferences = settings.reading,
                     onBack = { navController.popBackStack() },
-                    onForumClick = { navController.navigate(forumRoute(it)) },
+                    onForumClick = { navController.openForum(it) },
                     onUserClick = { navController.navigate(userRoute(UserSummary(it, "", "", ""))) },
                     onLinkClick = openReaderLink,
                     onShare = { sharePublicLink(context, "https://tieba.baidu.com/p/$threadId") },
@@ -1141,7 +1104,7 @@ private fun SearchPage(
                 }
             },
             onOpenUser = { navController.navigate(userRoute(it)) },
-            onOpenForum = { navController.navigate(forumRoute(it)) },
+            onOpenForum = { navController.openForum(it) },
             onOpenMedia = onOpenMedia,
         ),
     )
@@ -1237,14 +1200,6 @@ private fun rootIcon(destination: RootDestination) = when (destination) {
     RootDestination.Me -> Icons.Outlined.Person
 }
 
-private fun forumRoute(forum: Forum): String =
-    checkNotNull(buildForumRoute(forum, Uri::encode)) { "贴吧名称不能为空。" }
-private fun threadRoute(
-    threadId: Long,
-    postId: ULong? = null,
-    initialDestination: ThreadInitialDestination? = null,
-): String = buildThreadRoute(threadId, postId, initialDestination)
-
 private data class ThreadCollectionResult(
     val threadId: Long,
     val collected: Boolean,
@@ -1256,52 +1211,6 @@ private fun threadCollectionResultValue(threadId: Long, collected: Boolean): Lon
 private fun LongArray.toThreadCollectionResult(): ThreadCollectionResult? {
     if (size != 2 || this[0] <= 0 || this[1] !in 0L..1L) return null
     return ThreadCollectionResult(threadId = this[0], collected = this[1] == 1L)
-}
-
-private fun userRoute(user: UserSummary): String =
-    buildUserRoute(user, Uri::encode)
-
-private fun relationshipRoute(user: UserSummary, kind: UserRelationshipKind): String =
-    "relationships/${user.id}/${Uri.encode(user.resolvedDisplayName)}/${kind.name}"
-
-private fun userFrom(entry: NavBackStackEntry): UserSummary? {
-    val id = entry.arguments?.getString("userId")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    val displayName = Uri.decode(entry.arguments?.getString("userName").orEmpty()).ifBlank { "用户$id" }
-    return UserSummary(id, displayName, displayName, "")
-}
-
-private fun composerRoute(target: ContentSubmissionTarget): String = listOf(
-    "compose",
-    target.kind.name,
-    target.forumId.toString(),
-    Uri.encode(target.forumName),
-    (target.threadId ?: 0).toString(),
-    (target.parentPostId ?: 0u).toString(),
-    (target.parentFloor ?: 0).toString(),
-    (target.subpostId ?: 0u).toString(),
-    (target.replyUser?.id ?: 0).toString(),
-    Uri.encode(target.replyUser?.resolvedDisplayName.orEmpty().ifBlank { "-" }),
-).joinToString("/")
-
-private fun composerTargetFrom(entry: NavBackStackEntry): ContentSubmissionTarget? {
-    val arguments = entry.arguments ?: return null
-    val kind = arguments.getString("kind")?.let { raw ->
-        ContentSubmissionKind.entries.firstOrNull { it.name == raw }
-    } ?: return null
-    val forumId = arguments.getString("forumId")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    val forumName = arguments.getString("forumName").orEmpty().takeIf(String::isNotBlank) ?: return null
-    val replyUserId = arguments.getString("replyUserId")?.toLongOrNull()?.takeIf { it > 0 }
-    val replyName = Uri.decode(arguments.getString("replyUserName").orEmpty()).takeUnless { it == "-" }.orEmpty()
-    return ContentSubmissionTarget(
-        kind = kind,
-        forumId = forumId,
-        forumName = forumName,
-        threadId = arguments.getString("threadId")?.toLongOrNull()?.takeIf { it > 0 },
-        parentPostId = arguments.getString("parentPostId")?.toULongOrNull()?.takeIf { it > 0uL },
-        parentFloor = arguments.getString("parentFloor")?.toIntOrNull()?.takeIf { it > 0 },
-        subpostId = arguments.getString("subpostId")?.toULongOrNull()?.takeIf { it > 0uL },
-        replyUser = replyUserId?.let { UserSummary(it, replyName, replyName, "") },
-    )
 }
 
 private fun factory(create: () -> ViewModel): ViewModelProvider.Factory = object : ViewModelProvider.Factory {

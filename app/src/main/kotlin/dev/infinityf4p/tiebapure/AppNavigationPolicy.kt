@@ -26,12 +26,11 @@ internal fun buildThreadRoute(
 ): String = "thread/$threadId?postId=${postId?.takeIf { it > 0uL } ?: 0uL}" +
     "&initialDestination=${if (initialDestination == ThreadInitialDestination.Replies) "replies" else ""}"
 
-internal fun buildUserRoute(user: UserSummary, encode: (String) -> String): String {
-    val routeName = user.resolvedDisplayName.trim().ifEmpty {
-        if (user.id > 0L) "用户${user.id}" else "未知用户"
-    }
-    return "user/${user.id}/${encode(routeName)}"
-}
+internal val UserSummary.navigationName: String
+    get() = resolvedDisplayName.trim().ifEmpty { if (id > 0L) "用户$id" else "未知用户" }
+
+internal fun buildUserRoute(user: UserSummary, encode: (String) -> String): String =
+    "user/${user.id}/${encode(user.navigationName)}"
 
 internal fun buildForumRoute(forum: Forum, encode: (String) -> String): String? {
     val routeName = forum.routeName.takeIf(String::isNotEmpty) ?: return null
