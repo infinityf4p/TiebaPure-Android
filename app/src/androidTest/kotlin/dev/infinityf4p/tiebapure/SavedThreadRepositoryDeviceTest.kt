@@ -20,6 +20,9 @@ import dev.infinityf4p.tiebapure.core.model.UserSummary
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -200,6 +203,81 @@ class SavedThreadRepositoryDeviceTest {
         assertTrue(entry.title.startsWith("无标题的长帖"))
         assertTrue(entry.title.length <= 512)
         assertEquals(blocks, store.load(42)?.thread?.blocks)
+    }
+
+    private suspend fun savePage(store: AppSavedThreadRepository, pages: Pages, id: Long, title: String) {
+        val value = page.copy(
+            thread = page.thread.copy(id = id, title = title),
+            mainPost = checkNotNull(page.mainPost).copy(threadId = id),
+        )
+        pages.response = { value }
+        store.save(SavedThreadSaveSource(value, emptyList()))
+    }
+
+    @Test
+    fun mergePreservesNewerLocalRowsAndReplaceRestoresOriginals() = withStore { store, pages, root ->
+        val uri = Uri.fromFile(File(root, "archive.zip")).toString()
+        savePage(store, pages, 42, "旧版本")
+        savePage(store, pages, 43, "第二篇")
+        assertEquals(2, store.exportBackup(uri))
+        store.remove(43)
+        savePage(store, pages, 42, "新版本")
+        savePage(store, pages, 44, "仅本地")
+        assertEquals(SavedThreadBackupImportResult(1, 1), store.importBackup(uri, SavedThreadImportMode.Merge))
+        assertEquals("新版本", store.load(42)?.thread?.title)
+        assertEquals("第二篇", store.load(43)?.thread?.title)
+        assertEquals("仅本地", store.load(44)?.thread?.title)
+        assertEquals(SavedThreadBackupImportResult(0, 2), store.importBackup(uri, SavedThreadImportMode.Merge))
+        assertEquals(SavedThreadBackupImportResult(2, 0), store.importBackup(uri, SavedThreadImportMode.Replace))
+        assertEquals("旧版本", store.load(42)?.thread?.title)
+        assertEquals("第二篇", store.load(43)?.thread?.title)
+        assertNull(store.load(44))
+    }
+
+    @Test
+    fun mergeAtCapacityCountsOnlyTheRowsActuallyKept() = withStore { store, pages, root ->
+        val uri = Uri.fromFile(File(root, "old.zip")).toString()
+        store.save(source)
+        store.exportBackup(uri)
+        for (id in 100L..199L) savePage(store, pages, id, "新帖子")
+        assertEquals(100, store.entries.first().size)
+        assertNull(store.load(42))
+        assertEquals(SavedThreadBackupImportResult(0, 1), store.importBackup(uri, SavedThreadImportMode.Merge))
+        assertNull(store.load(42))
+        assertEquals(100, store.entries.first().size)
+        assertEquals("新帖子", store.load(100)?.thread?.title)
+    }
+
+    @Test
+    fun corruptSecondSnapshotAbortsReplaceWithoutLeavingStagingFiles() = withStore { store, pages, root ->
+        savePage(store, pages, 42, "旧版本")
+        savePage(store, pages, 43, "第二篇")
+        val file = File(root, "valid.zip")
+        val damaged = File(root, "invalid.zip")
+        store.exportBackup(Uri.fromFile(file).toString())
+        ZipInputStream(file.inputStream()).use { input ->
+            ZipOutputStream(damaged.outputStream()).use { output ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    output.putNextEntry(ZipEntry(entry.name))
+                    val bytes = input.readBytes()
+                    if (entry.name == "Threads/42.blob") bytes[0] = bytes[0].inc()
+                    output.write(bytes)
+                    output.closeEntry()
+                }
+            }
+        }
+        store.clearAll()
+        savePage(store, pages, 42, "当前内容")
+        val error = runCatching {
+            store.importBackup(Uri.fromFile(damaged).toString(), SavedThreadImportMode.Replace)
+        }.exceptionOrNull()
+        assertEquals("备份帖子快照校验失败。", error?.message)
+        assertEquals("当前内容", store.load(42)?.thread?.title)
+        assertNull(store.load(43))
+        assertTrue(root.walkTopDown().none {
+            it.name.startsWith(".staging-") || it.name.startsWith(".backup-") || it.name.startsWith("saved-thread-import-")
+        })
     }
 
     @Test

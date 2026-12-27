@@ -176,7 +176,7 @@ class AppSavedThreadRepository(
     // Accessed under saveMutex. Do not hold the mutex while fetching a post
     // or downloading media: readers and saves of other threads can continue.
     private val pendingSaves = mutableMapOf<Long, Job>()
-    private val backup = AppSavedThreadBackupService(context, dao, mediaStore)
+    private val backup = AppSavedThreadBackupService(context, database, mediaStore)
 
     val entries: Flow<List<SavedThreadListItem>> = dao.observeAll().map { values ->
         values.map(SavedThreadMetadata::toListItem)
@@ -385,7 +385,7 @@ class AppSavedThreadRepository(
                     SavedThreadImportMode.Replace -> cancelPendingSaves()
                     SavedThreadImportMode.Merge -> importedIDs.forEach { pendingSaves.remove(it)?.cancel() }
                 }
-            }
+            }.also { repairMediaStorage() }
         }
 
     private fun cancelPendingSaves() {
@@ -442,27 +442,23 @@ class AppSavedThreadRepository(
     }
 
     private suspend fun repairMediaStorage() {
-        val validThreadIDs = dao.threadIds().toSet()
-        val pendingRecoveryIDs = mediaStore.pendingRecoveryThreadIds().intersect(validThreadIDs)
-        val metadataEntities = dao.loadNeedingMetadataRepair(CURRENT_METADATA_VERSION)
-        val recoveryEntities = dao.load(pendingRecoveryIDs)
-        val decoded = (metadataEntities + recoveryEntities)
-            .distinctBy(SavedThreadEntity::threadId)
-            .mapNotNull { entity ->
-                runCatching { SavedThreadBlobCodec.decode(entity.snapshotBlob).validated() }
-                    .getOrNull()?.let { entity.threadId to it }
-            }.toMap()
-        val repairedMetadata = metadataEntities.mapNotNull { entity ->
-            decoded[entity.threadId]?.toEntity(entity.snapshotBlob)
+        val rows = dao.metadata()
+        val validThreadIDs = rows.mapTo(mutableSetOf(), SavedThreadMetadata::threadId)
+        for (row in rows) {
+            if (row.metadataVersion >= CURRENT_METADATA_VERSION) continue
+            val entity = dao.load(row.threadId) ?: continue
+            val snapshot = entity.decodedForRepair() ?: continue
+            dao.refreshMetadata(listOf(snapshot.toEntity(entity.snapshotBlob)))
         }
-        if (repairedMetadata.isNotEmpty()) dao.refreshMetadata(repairedMetadata)
-        val textOnlyThreadIDs = dao.threadIdsWithMediaMode(SavedThreadMediaMode.TextOnly.name).toSet()
-        mediaStore.repair(
-            validThreadIDs,
-            decoded.filterKeys(pendingRecoveryIDs::contains),
-            textOnlyThreadIDs,
-        )
+        val textOnlyIDs = dao.threadIdsWithMediaMode(SavedThreadMediaMode.TextOnly.name).toSet()
+        mediaStore.repair(validThreadIDs, textOnlyIDs) { id ->
+            dao.load(id)?.decodedForRepair()
+        }
     }
+
+    private fun SavedThreadEntity.decodedForRepair(): SavedThreadSnapshot? = runCatching {
+        SavedThreadBlobCodec.decode(snapshotBlob).validated().takeIf { it.thread.id == threadId }
+    }.getOrNull()
 
     private companion object {
         const val CURRENT_METADATA_VERSION = 1

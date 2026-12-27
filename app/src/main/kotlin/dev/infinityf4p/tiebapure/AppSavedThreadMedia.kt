@@ -354,18 +354,10 @@ class AppSavedThreadMediaStore(context: Context) {
             .forEach(File::deleteRecursively)
     }
 
-    suspend fun pendingRecoveryThreadIds(): Set<Long> = withContext(Dispatchers.IO) {
-        root.listFiles().orEmpty()
-            .asSequence()
-            .filter { it.name.startsWith(".backup-") }
-            .mapNotNull { backupThreadId(it.name) }
-            .toSet()
-    }
-
-    suspend fun repair(
+    internal suspend fun repair(
         validThreadIds: Set<Long>,
-        snapshots: Map<Long, SavedThreadSnapshot>,
         textOnlyThreadIds: Set<Long>,
+        loadSnapshot: suspend (Long) -> SavedThreadSnapshot?,
     ) = withContext(Dispatchers.IO) {
         prepareRoot()
         val (all, active) = synchronized(activeStagingLock) {
@@ -380,16 +372,12 @@ class AppSavedThreadMediaStore(context: Context) {
             if (threadId !in validThreadIds) destination.deleteRecursively()
         }
         backups.forEach { (threadId, candidates) ->
-            if (threadId == null || threadId !in validThreadIds) candidates.forEach(File::deleteRecursively)
-        }
-
-        snapshots.forEach { (threadId, snapshot) ->
-            val destination = threadDirectory(threadId)
-            val candidates = backups[threadId].orEmpty()
-            if (candidates.isEmpty()) {
-                if (snapshot.mediaMode == SavedThreadMediaMode.TextOnly) destination.deleteRecursively()
+            if (threadId == null || threadId !in validThreadIds) {
+                candidates.forEach(File::deleteRecursively)
                 return@forEach
             }
+            val snapshot = loadSnapshot(threadId) ?: return@forEach
+            val destination = threadDirectory(threadId)
             if (directoryMatches(destination, snapshot)) {
                 candidates.forEach(File::deleteRecursively)
             } else {
