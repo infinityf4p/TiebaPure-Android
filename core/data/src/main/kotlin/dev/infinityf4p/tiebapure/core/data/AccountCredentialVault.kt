@@ -1,6 +1,7 @@
 package dev.infinityf4p.tiebapure.core.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.infinityf4p.tiebapure.core.model.Account
@@ -14,18 +15,32 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class AccountCredentialVault(context: Context) {
-    private val preferences = context.getSharedPreferences("encrypted_account", Context.MODE_PRIVATE)
+class AccountCredentialVault internal constructor(
+    private val preferences: SharedPreferences,
+    private val keyAlias: String,
+) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences("encrypted_account", Context.MODE_PRIVATE),
+        KEY_ALIAS,
+    )
 
     @Synchronized
     fun load(): AccountCredentialState {
-        val payload = preferences.getString(PAYLOAD_KEY, null)?.decodeHex() ?: return AccountCredentialState()
-        if (payload.size <= IV_BYTES) return AccountCredentialState()
-        return runCatching {
+        return try {
+            val encoded = preferences.getString(PAYLOAD_KEY, null) ?: return AccountCredentialState()
+            if (encoded.length !in MIN_HEX_LENGTH..MAX_HEX_LENGTH || encoded.length % 2 != 0) {
+                return AccountCredentialState()
+            }
+            val payload = encoded.hexToByteArray()
+            val existingKey = keyStore().getKey(keyAlias, null) as? SecretKey ?: return AccountCredentialState()
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, payload, 0, IV_BYTES))
+            cipher.init(Cipher.DECRYPT_MODE, existingKey, GCMParameterSpec(TAG_BITS, payload, 0, IV_BYTES))
             AccountCredentialCodec.decode(cipher.doFinal(payload, IV_BYTES, payload.size - IV_BYTES))
-        }.getOrDefault(AccountCredentialState())
+        } catch (_: Exception) {
+            // Preserve unreadable data for a later retry, including malformed
+            // preferences from a previous installation.
+            AccountCredentialState()
+        }
     }
 
     @Synchronized
@@ -38,23 +53,25 @@ class AccountCredentialVault(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(AccountCredentialCodec.encode(state))
         val payload = cipher.iv + encrypted
-        check(preferences.edit().putString(PAYLOAD_KEY, payload.toHex()).commit())
+        val encoded = payload.toHexString()
+        check(cipher.iv.size == IV_BYTES && encoded.length <= MAX_HEX_LENGTH)
+        check(preferences.edit().putString(PAYLOAD_KEY, encoded).commit())
     }
 
     @Synchronized
     fun clear() {
         check(preferences.edit().remove(PAYLOAD_KEY).commit())
         val store = keyStore()
-        if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)
+        if (store.containsAlias(keyAlias)) store.deleteEntry(keyAlias)
     }
 
     private fun key(): SecretKey {
         val keyStore = keyStore()
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (keyStore.getKey(keyAlias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
+                    keyAlias,
                     KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
                 ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -67,20 +84,14 @@ class AccountCredentialVault(context: Context) {
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-    private fun String.decodeHex(): ByteArray? {
-        if (length % 2 != 0 || length > MAX_HEX_LENGTH) return null
-        return runCatching { ByteArray(length / 2) { substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull()
-    }
-
     private companion object {
         const val KEY_ALIAS = "dev.infinityf4p.tiebapure.account.v1"
         const val PAYLOAD_KEY = "payload"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BITS = 128
-        const val MAX_HEX_LENGTH = 160_000
+        const val MIN_HEX_LENGTH = (IV_BYTES + TAG_BITS / 8) * 2
+        const val MAX_HEX_LENGTH = MIN_HEX_LENGTH + AccountCredentialCodec.MAX_PAYLOAD_BYTES * 2
     }
 }
 
@@ -89,6 +100,10 @@ internal object AccountCredentialCodec {
     private const val FORMAT_VERSION = 2
     private const val ACCOUNT_FIELD_COUNT = 8
     private const val MAX_FIELD_LENGTH = 4_096
+    // writeUTF stores a two-byte size and up to three bytes per UTF-16
+    // code unit. Count the active id as well as the version and account count.
+    private const val MAX_UTF_BYTES = 2 + MAX_FIELD_LENGTH * 3
+    const val MAX_PAYLOAD_BYTES = 8 + MAX_UTF_BYTES * (1 + ACCOUNT_FIELD_COUNT * AccountCredentialState.MAX_ACCOUNT_COUNT)
 
     fun encode(state: AccountCredentialState): ByteArray = ByteArrayOutputStream().use { bytes ->
         require(state.accounts.isNotEmpty())
