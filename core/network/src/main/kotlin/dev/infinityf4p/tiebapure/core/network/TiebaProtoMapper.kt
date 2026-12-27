@@ -409,7 +409,8 @@ object TiebaProtoMapper {
     private fun isVisibleThread(thread: ThreadInfo): Boolean =
         (thread.id != 0L || thread.threadId != 0L) && thread.isDeleted == 0 && !thread.hasAlaInfo() && !thread.hasTwzhiboInfo()
 
-    private fun isVisiblePost(post: ProtoPost): Boolean = post.id != 0L && post.isFold == 0 && !post.hasAdvertisement()
+    // Field 55 is also sent on normal replies that own nested discussions.
+    private fun isVisiblePost(post: ProtoPost): Boolean = post.id != 0L && post.isFold == 0
 
     private fun isVisibleSubpost(post: SubPostList): Boolean = post.id != 0L
 
