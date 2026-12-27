@@ -48,14 +48,11 @@ jobs:
           test -d "$ANDROID_SDK_ROOT/build-tools/36.0.0"
           ./gradlew --version
 
-      - name: Unit tests, release lint, APKs, and AAB
+      - name: Unit tests, release lint, APKs, AAB, and all device test APKs
         run: |
           ./gradlew --no-daemon --stacktrace \
             test lintRelease assembleDebug assembleRelease bundleRelease \
-            :core:data:assembleDebugAndroidTest \
-            :feature:home:assembleDebugAndroidTest \
-            :feature:forum:assembleDebugAndroidTest \
-            :feature:search:assembleDebugAndroidTest
+            assembleDebugAndroidTest
 
       - name: Verify Android release outputs
         run: |
