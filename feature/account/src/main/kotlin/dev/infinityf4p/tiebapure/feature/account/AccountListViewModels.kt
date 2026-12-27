@@ -383,9 +383,14 @@ data class BrowsingHistoryUiState(
     val isLoading: Boolean = true,
     val isMutating: Boolean = false,
     val errorMessage: String? = null,
+    val readError: String? = null,
 ) {
     val visibleEntries: List<BrowsingHistoryEntry>
-        get() = filterHistory(entries, searchText, dateFilter, todayStartEpochMilliseconds)
+        get() = if (dateFilter == HistoryDateFilter.All && searchText.isBlank()) {
+            entries
+        } else {
+            filterHistory(entries, searchText, dateFilter, todayStartEpochMilliseconds)
+        }
 }
 
 class BrowsingHistoryViewModel(
@@ -395,38 +400,69 @@ class BrowsingHistoryViewModel(
     val uiState: StateFlow<BrowsingHistoryUiState> = _uiState.asStateFlow()
 
     init {
+        observeHistory()
+    }
+
+    fun retryRead() {
+        val current = _uiState.value
+        if (current.readError == null || current.isLoading) return
+        _uiState.value = current.copy(isLoading = true, readError = null)
+        observeHistory()
+    }
+
+    private fun observeHistory() {
         viewModelScope.launch {
             repository.entries
                 .catch { error ->
                     if (error is CancellationException) throw error
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.accountReadableMessage()) }
+                    _uiState.update { it.copy(isLoading = false, readError = error.accountReadableMessage()) }
                 }
                 .collect { entries ->
                     _uiState.update {
-                        it.copy(entries = entries, isLoading = false, errorMessage = null).retainingVisibleHistorySelection()
+                        it.copy(
+                            entries = entries,
+                            isLoading = false,
+                            readError = null,
+                            isSelecting = entries.isNotEmpty() && it.isSelecting,
+                            todayStartEpochMilliseconds = startOfTodayEpochMilliseconds(),
+                        ).retainingVisibleHistorySelection()
                     }
                 }
         }
     }
 
     fun setSearchText(value: String) {
-        _uiState.update { it.copy(searchText = value).retainingVisibleHistorySelection() }
+        if (!_uiState.value.isMutating) {
+            _uiState.update { it.copy(searchText = value).retainingVisibleHistorySelection() }
+        }
     }
 
     fun setDateFilter(value: HistoryDateFilter) {
-        _uiState.update { it.copy(dateFilter = value).retainingVisibleHistorySelection() }
+        if (!_uiState.value.isMutating) {
+            _uiState.update {
+                it.copy(dateFilter = value, todayStartEpochMilliseconds = startOfTodayEpochMilliseconds())
+                    .retainingVisibleHistorySelection()
+            }
+        }
     }
 
     fun setSelecting(selecting: Boolean) {
-        _uiState.update { it.copy(isSelecting = selecting, selectedThreadIds = if (selecting) it.selectedThreadIds else emptySet()) }
+        _uiState.update {
+            if (it.isMutating) it else it.copy(
+                isSelecting = selecting,
+                selectedThreadIds = if (selecting) it.selectedThreadIds else emptySet(),
+                errorMessage = null,
+            )
+        }
     }
 
     fun toggleSelection(threadId: Long) {
         _uiState.update { state ->
+            if (state.isMutating || state.visibleEntries.none { it.thread.id == threadId }) return@update state
             val selected = state.selectedThreadIds.toMutableSet().apply {
                 if (!add(threadId)) remove(threadId)
             }
-            state.copy(isSelecting = true, selectedThreadIds = selected)
+            state.copy(isSelecting = true, selectedThreadIds = selected, errorMessage = null)
         }
     }
 
@@ -442,16 +478,21 @@ class BrowsingHistoryViewModel(
     }
 
     private fun mutate(action: suspend () -> Unit) {
+        val current = _uiState.value
+        if (current.isMutating || !_uiState.compareAndSet(current, current.copy(isMutating = true, errorMessage = null))) {
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isMutating = true, errorMessage = null) }
-            runCatching { action() }
-                .onSuccess {
-                    _uiState.update { it.copy(isMutating = false, selectedThreadIds = emptySet(), isSelecting = false) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update { it.copy(isMutating = false, errorMessage = error.accountReadableMessage()) }
-                }
+            try {
+                action()
+                _uiState.update { it.copy(selectedThreadIds = emptySet(), isSelecting = false) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.accountReadableMessage()) }
+            } finally {
+                _uiState.update { it.copy(isMutating = false) }
+            }
         }
     }
 }
@@ -520,6 +561,7 @@ private fun ThreadFavoritesUiState.retainingVisibleSelection(): ThreadFavoritesU
 }
 
 private fun BrowsingHistoryUiState.retainingVisibleHistorySelection(): BrowsingHistoryUiState {
+    if (selectedThreadIds.isEmpty()) return this
     val visible = visibleEntries.mapTo(mutableSetOf()) { it.thread.id }
     return copy(selectedThreadIds = selectedThreadIds intersect visible)
 }

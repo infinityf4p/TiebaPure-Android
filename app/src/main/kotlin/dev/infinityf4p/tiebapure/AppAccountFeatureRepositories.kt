@@ -255,7 +255,7 @@ class AppAccountFeatureRepositories(
         override val entries: Flow<List<BrowsingHistoryEntry>> = historyEntries
 
         override suspend fun removeEntries(threadIds: Set<Long>) {
-            threadIds.toList().sorted().forEach { database.browsingHistoryDao().remove(it) }
+            if (threadIds.isNotEmpty()) database.browsingHistoryDao().removeEntries(threadIds)
         }
 
         override suspend fun clear() {

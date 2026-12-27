@@ -65,8 +65,10 @@ abstract class BrowsingHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun insert(entity: BrowsingHistoryEntity)
 
-    @Query("DELETE FROM browsing_history WHERE thread_id = :threadId")
-    abstract suspend fun remove(threadId: Long)
+    // History is limited to 500 rows. Delete the selected IDs in a single
+    // statement so an interrupted operation cannot commit just a prefix.
+    @Query("DELETE FROM browsing_history WHERE thread_id IN (:threadIds)")
+    abstract suspend fun removeEntries(threadIds: Set<Long>)
 
     @Query("DELETE FROM browsing_history")
     abstract suspend fun clear()

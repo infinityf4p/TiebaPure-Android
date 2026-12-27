@@ -30,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -194,6 +197,7 @@ fun BrowsingHistoryRoute(
         viewModel::toggleSelection,
         viewModel::removeSelected,
         viewModel::clear,
+        viewModel::retryRead,
         modifier,
     )
 }
@@ -209,6 +213,7 @@ fun BrowsingHistoryScreen(
     onToggleSelection: (Long) -> Unit,
     onRemoveSelected: () -> Unit,
     onClear: () -> Unit,
+    onRetryRead: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmsDeletion by remember { mutableStateOf(false) }
@@ -226,11 +231,27 @@ fun BrowsingHistoryScreen(
                 searchText = state.searchText,
                 onSearchTextChange = onSearchTextChange,
             )
+            val failure = state.readError ?: state.errorMessage
+            if (failure != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        failure,
+                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (state.readError != null) TextButton(onClick = onRetryRead) { Text("重试") }
+                }
+            }
         }
         when {
-            state.isLoading -> ReaderStatePane(ReaderState.Loading("正在读取浏览历史"))
-            state.entries.isEmpty() && state.errorMessage != null -> ReaderStatePane(
-                ReaderState.Error("历史记录不可用", state.errorMessage),
+            state.entries.isEmpty() && state.isLoading -> ReaderStatePane(ReaderState.Loading("正在读取浏览历史"))
+            state.entries.isEmpty() && state.readError != null -> ReaderStatePane(
+                ReaderState.Error("历史记录不可用", state.readError),
+                onRetry = onRetryRead,
             )
             state.entries.isEmpty() -> AccountStatePane(
                 ReaderState.Empty(historyEmptyState(state).first, historyEmptyState(state).second),
