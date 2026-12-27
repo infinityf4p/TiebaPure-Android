@@ -117,6 +117,7 @@ fun ThreadRoute(
     onUserClick: (Long) -> Unit,
     onLinkClick: (String) -> Unit,
     onShare: (String) -> Unit,
+    onOpenReplySettings: (() -> Unit)? = null,
     onSave: ((ThreadPage, List<Post>) -> Unit)? = null,
     isSaving: Boolean = false,
     isSaved: Boolean = false,
@@ -172,6 +173,7 @@ fun ThreadRoute(
             onUserClick = onUserClick,
             onLinkClick = onLinkClick,
             onShare = { onShare(buildThreadShareUrl(threadId)) },
+            onOpenReplySettings = onOpenReplySettings,
             onSave = state.page?.let { page ->
                 onSave?.let { save -> { save(page, state.posts) } }
             },
@@ -212,6 +214,7 @@ fun ThreadScreen(
     onUserClick: (Long) -> Unit,
     onLinkClick: (String) -> Unit,
     onShare: () -> Unit,
+    onOpenReplySettings: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     isSaving: Boolean = false,
     isSaved: Boolean = false,
@@ -233,6 +236,7 @@ fun ThreadScreen(
     var gallery by remember { mutableStateOf<GallerySelection?>(null) }
     var video by remember { mutableStateOf<VideoContent?>(null) }
     val actionVisibility = capabilities.actionVisibility(hasPage = state.page != null)
+    val replySettings = onOpenReplySettings?.takeIf { state.page != null && !capabilities.canReply }
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     var appliedInitialDestination by rememberSaveable(initialDestination) { mutableStateOf(false) }
@@ -424,6 +428,7 @@ fun ThreadScreen(
                             onVideoClick = { video = it },
                             onOpenSubposts = onOpenSubposts,
                             alwaysShowSubpostOpenAction = capabilities.alwaysShowSubpostOpenAction,
+                            onOpenReplySettings = replySettings,
                             onToggleLike = onToggleThreadLike,
                             capabilities = capabilities,
                         )
@@ -481,7 +486,7 @@ fun ThreadScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                     item(key = "footer") {
-                        ThreadFooter(state, onLoadMore, onRetry)
+                        ThreadFooter(state, onLoadMore, onRetry, replySettings)
                     }
                 }
             }
@@ -549,6 +554,7 @@ private fun MainPost(
     onVideoClick: (VideoContent) -> Unit,
     onOpenSubposts: (Post) -> Unit,
     alwaysShowSubpostOpenAction: Boolean,
+    onOpenReplySettings: (() -> Unit)?,
     onToggleLike: () -> Unit,
     capabilities: ThreadCapabilities,
 ) {
@@ -630,6 +636,14 @@ private fun MainPost(
             onImagesClick = onImagesClick,
             onVideoClick = onVideoClick,
         )
+        if (onOpenReplySettings != null) {
+            TextButton(
+                onClick = onOpenReplySettings,
+                modifier = Modifier.align(Alignment.End).testTag("thread-reply-settings"),
+            ) {
+                Text("前往设置开启回帖")
+            }
+        }
       }
     }
 }
@@ -753,6 +767,7 @@ private fun ThreadFooter(
     state: ThreadUiState,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
+    onOpenReplySettings: (() -> Unit)?,
 ) {
     Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
         when (
@@ -766,11 +781,16 @@ private fun ThreadFooter(
             ThreadFooterContent.Loading -> CircularProgressIndicator()
             ThreadFooterContent.Error -> TextButton(onClick = onRetry) { Text("加载失败，点击重试") }
             ThreadFooterContent.LoadMore -> TextButton(onClick = onLoadMore) { Text("加载更多回复") }
-            ThreadFooterContent.End -> Text(
-                "没有更多回复了",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ThreadFooterContent.End -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "没有更多回复了",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onOpenReplySettings != null) {
+                    TextButton(onClick = onOpenReplySettings) { Text("回帖设置") }
+                }
+            }
             null -> Unit
         }
     }

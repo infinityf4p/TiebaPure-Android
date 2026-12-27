@@ -61,6 +61,8 @@ class ThreadScreenTest {
 
         composeRule.onNodeWithTag("thread-reply-bar").assertDoesNotExist()
         composeRule.onNodeWithTag("thread-collect-action").assertDoesNotExist()
+        composeRule.onNodeWithTag("thread-reply-settings").assertDoesNotExist()
+        composeRule.onNodeWithText("回帖设置").assertDoesNotExist()
         composeRule.onAllNodesWithTag("thread-metadata-reply", useUnmergedTree = true)
             .assertCountEquals(0)
         composeRule.onAllNodesWithTag("thread-like-action", useUnmergedTree = true)
@@ -71,6 +73,24 @@ class ThreadScreenTest {
             .assertAll(hasClickAction().not())
         composeRule.onAllNodesWithText("北京", substring = true)
             .assertCountEquals(4)
+    }
+
+    @Test
+    fun onlineThreadCanOpenSettingsWithoutEnablingRepliesOrShowingComposer() {
+        var visits = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                TestThreadScreen(
+                    state = threadState(),
+                    capabilities = ThreadCapabilities(canReply = false),
+                    onOpenReplySettings = { visits++ },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("thread-reply-bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("thread-reply-settings").performScrollTo().performClick()
+        composeRule.onNodeWithText("回帖设置").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(2, visits) }
     }
 
     @Test
@@ -273,6 +293,7 @@ private fun TestThreadScreen(
     onLoadMore: () -> Unit = {},
     onRetry: () -> Unit = {},
     onShare: () -> Unit = {},
+    onOpenReplySettings: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     onOpenSubposts: (Post) -> Unit = {},
 ) {
@@ -290,6 +311,7 @@ private fun TestThreadScreen(
         onUserClick = {},
         onLinkClick = {},
         onShare = onShare,
+        onOpenReplySettings = onOpenReplySettings,
         onSave = onSave,
         onOpenSubposts = onOpenSubposts,
         onCloseSubposts = {},

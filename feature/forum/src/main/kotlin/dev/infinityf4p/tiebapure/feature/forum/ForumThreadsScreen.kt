@@ -93,6 +93,7 @@ data class ForumThreadsCallbacks(
     val onOpenUser: (UserSummary) -> Unit = {},
     val onBlockForum: (Forum) -> Unit = {},
     val onCreateThread: (Forum) -> Unit = {},
+    val onOpenPostingSettings: (() -> Unit)? = null,
     val onOpenMedia: (ThreadSummary, Int) -> Unit = { _, _ -> },
     val capabilities: ForumThreadsCapabilities = ForumThreadsCapabilities(),
 )
@@ -191,6 +192,13 @@ fun ForumThreadsScreen(
                     modifier = Modifier.testTag("forum-create-thread-button"),
                 ) {
                     Icon(Icons.Outlined.Edit, "发新主题")
+                }
+            } else if (callbacks.onOpenPostingSettings != null) {
+                IconButton(
+                    onClick = callbacks.onOpenPostingSettings,
+                    modifier = Modifier.testTag("forum-posting-settings"),
+                ) {
+                    Text("发帖", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
             }
             IconButton({ callbacks.onSearch(uiState.forum) }) { Icon(Icons.Outlined.Search, "搜索本吧") }

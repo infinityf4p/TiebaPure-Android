@@ -722,6 +722,7 @@ private fun AppNavigationHost(
                         ),
                         onBack = { navController.popBackStack() },
                         onSearch = { navController.navigate("search/forum/${Uri.encode(it.name)}") },
+                        onOpenPostingSettings = { navController.navigate(Routes.Settings) },
                         onCreateThread = { value ->
                             openComposer(
                                 ContentSubmissionTarget(
@@ -779,6 +780,7 @@ private fun AppNavigationHost(
                     },
                     onBack = { navController.popBackStack() },
                     onForumClick = { navController.navigate(forumRoute(it)) },
+                    onOpenReplySettings = { navController.navigate(Routes.Settings) },
                     onReply = { reply ->
                         val target = container.featureRepositories.contentSubmissionTarget(threadId, reply)
                         if (target == null) message = "帖子信息尚未加载完整，请刷新后重试。" else openComposer(target)

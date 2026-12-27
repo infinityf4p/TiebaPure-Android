@@ -40,6 +40,29 @@ class ForumScreenTest {
     }
 
     @Test
+    fun disabledPostingHasAnOptionalSettingsEntryWithoutComposer() {
+        var visits = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                ForumThreadsScreen(
+                    uiState = ForumThreadsUiState(forum = Forum(0, "测试", "测试吧")),
+                    callbacks = ForumThreadsCallbacks(onOpenPostingSettings = { visits++ }),
+                    onSelectCategory = {},
+                    onTogglePinned = {},
+                    onRefresh = {},
+                    onLoadMore = {},
+                    onToggleForumFollow = {},
+                    onDismissForumActionError = {},
+                    onToggleForumInfo = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("forum-create-thread-button").assertDoesNotExist()
+        composeRule.onNodeWithTag("forum-posting-settings").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(1, visits) }
+    }
+
+    @Test
     fun forumTitleExpandsInlineInfoAndPanelClickCollapsesIt() {
         var state by mutableStateOf(
             ForumThreadsUiState(
