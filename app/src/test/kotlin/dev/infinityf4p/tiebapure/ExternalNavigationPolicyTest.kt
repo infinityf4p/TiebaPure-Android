@@ -56,6 +56,20 @@ class ExternalNavigationPolicyTest {
     }
 
     @Test
+    fun keepsFloorTargetsOnWebAndCustomLinksWithoutAllowingArbitraryActions() {
+        val expected = ExternalNavigationDestination.Thread(9734562888L, 152136707565uL)
+        assertEquals(expected, view("tiebapure://thread/9734562888?pid=152136707565"))
+        assertEquals(expected, view("https://tieba.baidu.com/p/9734562888?share=1&post_id=152136707565"))
+        assertEquals(
+            "thread/9734562888?postId=152136707565&initialDestination=",
+            buildExternalNavigationRoute(expected) { it },
+        )
+        for (query in listOf("pid=0", "pid=-1", "pid=9223372036854775808", "pid=3&pid=4", "pid=8&edit=1")) {
+            assertNull(view("tiebapure://thread/1?$query"))
+        }
+    }
+
+    @Test
     fun rejectsMalformedOrPrivilegedCustomDestinations() {
         listOf(
             "tiebapure://user/thread/1",

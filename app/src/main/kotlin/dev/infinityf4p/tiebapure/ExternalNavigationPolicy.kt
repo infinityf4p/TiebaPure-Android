@@ -16,7 +16,7 @@ internal data class ExternalNavigationInput(
 )
 
 internal sealed interface ExternalNavigationDestination {
-    data class Thread(val threadId: Long) : ExternalNavigationDestination
+    data class Thread(val threadId: Long, val postId: ULong? = null) : ExternalNavigationDestination
     data class Forum(val name: String) : ExternalNavigationDestination
     data class Search(val query: String?) : ExternalNavigationDestination
 }
@@ -38,7 +38,7 @@ internal fun buildExternalNavigationRoute(
     destination: ExternalNavigationDestination,
     encode: (String) -> String,
 ): String = when (destination) {
-    is ExternalNavigationDestination.Thread -> buildThreadRoute(destination.threadId)
+    is ExternalNavigationDestination.Thread -> buildThreadRoute(destination.threadId, destination.postId)
     is ExternalNavigationDestination.Forum -> "forum/${encode(destination.name.removeSuffix("吧"))}"
     is ExternalNavigationDestination.Search -> buildSearchRoute(destination.query, encode)
 }
@@ -79,8 +79,16 @@ private fun parseTiebaWebThread(uri: URI): ExternalNavigationDestination? {
         ?.get(1)
         ?.toPositiveLongOrNull()
         ?: return null
-    return ExternalNavigationDestination.Thread(id)
+    // Ignore share/tracking parameters but preserve an explicit floor link.
+    val target = uri.rawQuery?.split('&')?.singleOrNull { it.substringBefore('=') in postIdKeys }
+        ?.substringAfter('=', "")?.toPostIdOrNull()
+    return ExternalNavigationDestination.Thread(id, target)
 }
+
+private val postIdKeys = setOf("pid", "post_id")
+
+private fun String.toPostIdOrNull(): ULong? =
+    takeIf { all { digit -> digit in '0'..'9' } }?.toPositiveLongOrNull()?.toULong()
 
 private fun parseTiebaPureUri(uri: URI): ExternalNavigationDestination? {
     if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
@@ -93,13 +101,13 @@ private fun parseTiebaPureUri(uri: URI): ExternalNavigationDestination? {
 }
 
 private fun parseCustomThread(uri: URI): ExternalNavigationDestination? {
-    if (uri.rawQuery != null) return null
+    val postId = uri.rawQuery?.let { parseSingleQueryValue(it, postIdKeys)?.toPostIdOrNull() ?: return null }
     val id = customThreadPath.matchEntire(uri.rawPath.orEmpty())
         ?.groupValues
         ?.get(1)
         ?.toPositiveLongOrNull()
         ?: return null
-    return ExternalNavigationDestination.Thread(id)
+    return ExternalNavigationDestination.Thread(id, postId)
 }
 
 private fun parseCustomForum(uri: URI): ExternalNavigationDestination? {
