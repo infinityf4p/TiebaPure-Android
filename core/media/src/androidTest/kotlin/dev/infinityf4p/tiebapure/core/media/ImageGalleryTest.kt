@@ -2,6 +2,13 @@ package dev.infinityf4p.tiebapure.core.media
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.pinch
+import androidx.test.filters.SdkSuppress
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -118,6 +125,58 @@ class ImageGalleryTest {
             composeRule.onNodeWithTag("image-gallery-retry").assertDoesNotExist()
             composeRule.onNodeWithTag("image-gallery-image").assertIsDisplayed()
             check(local.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 28) // PixelCopy support for Compose dialog windows.
+    fun offCenterPinchKeepsTheSameImageDetailBetweenFingers() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "zoom-${UUID.randomUUID()}")
+        OfflineMediaPolicy.registerRoot(root)
+        try {
+            val local = File(root, "striped.png")
+            val bitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            android.graphics.Canvas(bitmap).drawRect(52f, 0f, 68f, 200f, android.graphics.Paint().apply {
+                color = android.graphics.Color.RED
+            })
+            local.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            val uri = Uri.fromFile(local).toString()
+            val photo = image(uri, uri).copy(width = 200, height = 200)
+            composeRule.setContent {
+                TiebaPureTheme(darkTheme = true) {
+                    ImageGallery(images = listOf(photo), initialPage = 0, onDismiss = {})
+                }
+            }
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("image-gallery-progress").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("image-gallery-bitmap").fetchSemanticsNodes().isNotEmpty()
+            }
+            val pager = composeRule.onNodeWithTag("image-gallery-pager")
+            val image = composeRule.onNodeWithTag("image-gallery-image")
+            fun assertStripeAtFocus() {
+                val pixels = pager.captureToImage().toPixelMap()
+                val x = pixels.width / 2 - minOf(pixels.width, pixels.height) / 5
+                val color = pixels[x, pixels.height / 2]
+                check(color.red > 0.8f && color.blue < 0.2f) { "Red stripe moved away from pinch center: $color" }
+            }
+            assertStripeAtFocus()
+            image.performTouchInput {
+                val span = minOf(width, height).toFloat()
+                val focus = center - Offset(span / 5, 0f)
+                val radius = Offset(0f, span / 12)
+                pinch(focus - radius, focus + radius, focus - radius * 3f, focus + radius * 3f)
+            }
+            fun zoomState() = image.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            check(zoomState() != "缩放 100%")
+            assertStripeAtFocus()
+            image.performTouchInput { doubleClick(center) }
+            check(zoomState() == "缩放 100%")
+            assertStripeAtFocus()
         } finally {
             root.deleteRecursively()
         }

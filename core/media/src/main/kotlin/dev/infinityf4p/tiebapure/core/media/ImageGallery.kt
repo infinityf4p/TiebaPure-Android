@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -628,21 +629,23 @@ private fun ZoomableImage(
         }
     }
 
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val oldScale = scale
-        val newScale = ImageGalleryGesturePolicy.clampedScale(scale * zoomChange)
-        val scaleRatio = if (oldScale > 0f) newScale / oldScale else 1f
-        val scaledTranslation = Offset(
-            x = translation.x * scaleRatio,
-            y = translation.y * scaleRatio,
+    fun transform(targetScale: Float, focus: Offset, pan: Offset = Offset.Zero) {
+        val newScale = ImageGalleryGesturePolicy.clampedScale(targetScale)
+        val offset = ImageGalleryGesturePolicy.transformedTranslation(
+            translation = translation,
+            oldScale = scale,
+            newScale = newScale,
+            center = Offset(viewport.width / 2f, viewport.height / 2f),
+            centroid = focus,
+            pan = pan,
         )
+        translation = clamp(offset, newScale)
         scale = newScale
         currentOnScaleChanged(newScale)
-        translation = if (ImageGalleryGesturePolicy.isZoomed(newScale)) {
-            clamp(scaledTranslation + panChange, newScale)
-        } else {
-            Offset.Zero
-        }
+    }
+
+    val transformState = rememberTransformableState { centroid, zoomChange, panChange, _ ->
+        transform(scale * zoomChange, centroid, panChange)
     }
 
     Box(
@@ -652,12 +655,6 @@ private fun ZoomableImage(
                 translation = clamp(translation, scale)
             }
             .testTag("image-gallery-image")
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = translation.x
-                translationY = translation.y
-            }
             .transformable(
                 state = transformState,
                 canPan = { ImageGalleryGesturePolicy.isZoomed(scale) },
@@ -667,25 +664,16 @@ private fun ZoomableImage(
                 detectTapGestures(
                     onTap = { currentOnDismiss() },
                     onDoubleTap = { tap ->
-                        val targetScale = ImageGalleryGesturePolicy.doubleTapScale(scale)
-                        translation = if (ImageGalleryGesturePolicy.isZoomed(targetScale)) {
-                            clamp(
-                                ImageGalleryGesturePolicy.doubleTapTranslation(
-                                    tapX = tap.x,
-                                    tapY = tap.y,
-                                    viewportWidth = viewport.width.toFloat(),
-                                    viewportHeight = viewport.height.toFloat(),
-                                    targetScale = targetScale,
-                                ),
-                                targetScale,
-                            )
-                        } else {
-                            Offset.Zero
-                        }
-                        scale = targetScale
-                        currentOnScaleChanged(scale)
+                        transform(ImageGalleryGesturePolicy.doubleTapScale(scale), tap)
                     },
                 )
+            }
+            // Keep input coordinates in the viewport even when the image is already zoomed.
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = translation.x
+                translationY = translation.y
             }
             .semantics {
                 this.contentDescription = contentDescription
@@ -696,15 +684,11 @@ private fun ZoomableImage(
                 }
                 customActions = listOf(
                     CustomAccessibilityAction("放大图片") {
-                        scale = ImageGalleryGesturePolicy.maximumScale.coerceAtMost(scale * 2f)
-                        translation = clamp(translation, scale)
-                        currentOnScaleChanged(scale)
+                        transform(scale * 2f, Offset.Unspecified)
                         true
                     },
                     CustomAccessibilityAction("缩小图片") {
-                        scale = 1f
-                        translation = Offset.Zero
-                        currentOnScaleChanged(scale)
+                        transform(1f, Offset.Unspecified)
                         true
                     },
                 )
@@ -865,14 +849,18 @@ internal object ImageGalleryGesturePolicy {
         )
     }
 
-    fun doubleTapTranslation(
-        tapX: Float,
-        tapY: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        targetScale: Float,
-    ): Offset = Offset(
-        x = (viewportWidth / 2f - tapX) * (targetScale - 1f),
-        y = (viewportHeight / 2f - tapY) * (targetScale - 1f),
-    )
+    fun transformedTranslation(
+        translation: Offset,
+        oldScale: Float,
+        newScale: Float,
+        center: Offset,
+        centroid: Offset,
+        pan: Offset,
+    ): Offset {
+        if (!isZoomed(newScale)) return Offset.Zero
+        val ratio = newScale / oldScale
+        // The previous centroid should map to the same point plus this event's pan.
+        val focus = if (centroid.isSpecified) centroid else center
+        return translation * ratio + (center - focus) * (ratio - 1f) + pan
+    }
 }
