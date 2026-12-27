@@ -76,18 +76,14 @@ internal class SavedThreadCapture(
         post: Post,
         knownSubposts: List<Subpost>,
     ): CapturedSubposts {
-        val values = linkedMapOf<ULong, Subpost>()
-        (knownSubposts + post.previewSubposts).forEach { subpost ->
-            if (subpost.id > 0uL && subpost.floor > 0 && subpost.id !in values) {
-                values[subpost.id] = subpost
-            }
+        if (post.subpostCount <= 0 && knownSubposts.isEmpty() && post.previewSubposts.isEmpty()) {
+            return CapturedSubposts(emptyList(), complete = true)
         }
-        // Zero is also the protocol default for an omitted count. Previews
-        // prove at least one child exists, but may represent only the first few.
-        val hasPreview = knownSubposts.isNotEmpty() || post.previewSubposts.isNotEmpty()
-        if (post.subpostCount <= 0 && !hasPreview) return CapturedSubposts(emptyList(), complete = true)
-        if (post.subpostCount in 1..values.size) return CapturedSubposts(values.sortedSubposts(), complete = true)
-        if (post.id == 0uL || forumId <= 0) return CapturedSubposts(values.sortedSubposts(), complete = false)
+        val previews = (knownSubposts + post.previewSubposts).validSubposts()
+        // A preview with an omitted count may represent just the first few.
+        if (post.subpostCount in 1..previews.size) return CapturedSubposts(previews, complete = true)
+        if (post.id == 0uL || forumId <= 0) return CapturedSubposts(previews, complete = false)
+
         suspend fun fetch(number: Int) = repository.subposts(
             threadId = post.threadId,
             postId = post.id,
@@ -97,17 +93,22 @@ internal class SavedThreadCapture(
         ).takeIf { it.parentPost.id == post.id && it.parentPost.threadId == post.threadId }
 
         val first = attemptSavedThreadRequest { fetch(1) }
-            ?: return CapturedSubposts(values.sortedSubposts(), complete = false)
+            ?: return CapturedSubposts(previews, complete = false)
+        // Keep the order of the full list. Previews can be ranked differently.
+        val byId = linkedMapOf<ULong, Subpost>()
         val complete = capturePages(first, ::fetch) { page, seen ->
             for (subpost in page.subposts) {
-                if (subpost.id == 0uL || subpost.floor <= 0) continue
-                values[subpost.id] = subpost
+                if (!subpost.isValidForSnapshot()) continue
+                byId[subpost.id] = subpost
                 seen?.add(subpost.id)
             }
         }
+        for (preview in previews) {
+            if (preview.id !in byId) byId[preview.id] = preview
+        }
         return CapturedSubposts(
-            values.sortedSubposts(),
-            complete && values.size >= maxOf(post.subpostCount, post.previewSubposts.size),
+            byId.values.inSavedOrder(),
+            complete && byId.size >= maxOf(post.subpostCount, post.previewSubposts.size),
         )
     }
 
@@ -147,6 +148,3 @@ internal class SavedThreadCapture(
 
     private data class CapturedSubposts(val values: List<Subpost>, val complete: Boolean)
 }
-
-private fun LinkedHashMap<ULong, Subpost>.sortedSubposts(): List<Subpost> =
-    values.sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })

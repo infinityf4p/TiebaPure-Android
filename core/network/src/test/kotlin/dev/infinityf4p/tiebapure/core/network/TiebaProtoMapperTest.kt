@@ -3,6 +3,7 @@ package dev.infinityf4p.tiebapure.core.network
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import okio.ByteString.Companion.decodeHex
 import tieba.MediaOuterClass.Media
@@ -23,7 +24,7 @@ class TiebaProtoMapperTest {
         val data = PbFloorResponseData.newBuilder().setPost(Post.newBuilder().setId(100))
         repeat(29) { data.addSubpostList(SubPostList.newBuilder().setId(it + 1L)) }
         fun mapped(requested: Int) = TiebaProtoMapper.subposts(
-            PbFloorResponse.newBuilder().setData(data.setPage(page)).build(), 7, requested,
+            PbFloorResponse.newBuilder().setData(data.setPage(page)).build(), 7, 100u, requested,
         )
         assertEquals(29, mapped(1).subposts.size)
         assertTrue(mapped(1).hasMore)
@@ -32,6 +33,21 @@ class TiebaProtoMapperTest {
         assertEquals(2, mapped(2).currentPage)
         assertTrue(mapped(2).pageNumberInferred)
         assertEquals(false, mapped(2).hasMore)
+    }
+
+    @Test
+    fun conflictingParentsCannotSupplyRepliesToAnotherThreadOrFloor() {
+        fun mapped(id: Long, tid: Long, thread: Long) = TiebaProtoMapper.subposts(
+            PbFloorResponse.newBuilder().setData(
+                PbFloorResponseData.newBuilder()
+                    .setPost(Post.newBuilder().setId(id).setTid(tid))
+                    .setThread(ThreadInfo.newBuilder().setId(thread)),
+            ).build(), 7, 100u, 1,
+        )
+        assertEquals(100uL, mapped(100, 0, 7).parentPost.id)
+        assertFailsWith<TiebaApiException.MismatchedParent> { mapped(99, 0, 7) }
+        assertFailsWith<TiebaApiException.MismatchedParent> { mapped(100, 8, 7) }
+        assertFailsWith<TiebaApiException.MismatchedParent> { mapped(100, 7, 9) }
     }
 
     @Test

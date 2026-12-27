@@ -112,7 +112,7 @@ data class SavedThreadSnapshot(
         check(posts.all { saved ->
             (saved.post.id > 0uL || saved.post.floor == 1 && saved.post.blocks.isNotEmpty()) &&
                 saved.post.threadId == thread.id && saved.post.floor > 0 &&
-                saved.subposts.all { it.id > 0uL && it.floor > 0 } &&
+                saved.subposts.all(Subpost::isValidForSnapshot) &&
                 saved.subposts.map(Subpost::id).distinct().size == saved.subposts.size
         }) { "帖子楼层不完整。" }
         check(postIDs.distinct().size == posts.size && postFloors.distinct().size == posts.size) {
@@ -478,11 +478,15 @@ internal fun savedThreadBaseline(
     )
 }
 
-private fun List<Subpost>.validSubposts(): List<Subpost> = asSequence()
-    .filter { it.id > 0uL && it.floor > 0 }
-    .distinctBy(Subpost::id)
-    .sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
-    .toList()
+// A missing child floor defaults to zero on pb/floor. The ID must still be valid.
+internal fun Subpost.isValidForSnapshot(): Boolean = id > 0uL && floor >= 0
+
+internal fun Collection<Subpost>.inSavedOrder(): List<Subpost> =
+    if (any { it.floor == 0 }) toList()
+    else sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
+
+internal fun List<Subpost>.validSubposts(): List<Subpost> =
+    filter(Subpost::isValidForSnapshot).distinctBy(Subpost::id).inSavedOrder()
 
 private val SavedThreadSnapshot.contentItemCount: Long
     get() = posts.size.toLong() + posts.sumOf { it.subposts.size.toLong() }

@@ -81,6 +81,31 @@ class SavedThreadCaptureTest {
     }
 
     @Test
+    fun savesUnnumberedRepliesInPageOrderEvenIfPreviewsAreRankedDifferently() = runTest {
+        val source = Pages()
+        val all = nested(1..35).reversed().map { it.copy(floor = 0) }
+        source.pages[1] = first.copy(posts = listOf(ninth.copy(previewSubposts = all.take(4).reversed())))
+        source.children[1] = SubpostPage(ninth, all.take(29), 1, 2, true)
+        source.children[2] = SubpostPage(ninth, all.drop(29), 2, 2, false)
+        val snapshot = source.capture()
+        val reopened = SavedThreadBlobCodec.decode(SavedThreadBlobCodec.encode(snapshot)).validated()
+        assertEquals(35, reopened.subpostCount)
+        assertEquals(all, reopened.posts.last().subposts)
+        assertTrue(reopened.subpostCaptureComplete)
+    }
+
+    @Test
+    fun keepsUnnumberedPreviewWhenDetailIsUnavailable() = runTest {
+        val source = Pages()
+        val preview = nested(1..3).reversed().map { it.copy(floor = 0) }
+        source.pages[1] = first.copy(posts = listOf(ninth.copy(previewSubposts = preview)))
+        source.children.clear()
+        val snapshot = source.capture()
+        assertEquals(preview, snapshot.posts.last().subposts)
+        assertFalse(snapshot.subpostCaptureComplete)
+    }
+
+    @Test
     fun followsHasMoreForBothLevelsWhenPageCountsAreUnavailable() = runTest {
         val source = Pages()
         source.pages[1] = first.copy(totalPage = 0, hasMore = true)

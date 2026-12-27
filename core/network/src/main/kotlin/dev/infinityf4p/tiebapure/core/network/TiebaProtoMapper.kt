@@ -106,11 +106,16 @@ object TiebaProtoMapper {
     fun subposts(
         response: PbFloorResponseOuterClass.PbFloorResponse,
         requestedThreadId: Long,
+        requestedPostId: ULong,
         requestedPage: Int,
     ): SubpostPage {
         validate(response.error)
         if (!response.hasData() || !response.data.hasPost()) throw TiebaApiException.EmptyResponse
         val data = response.data
+        if ((data.thread.id != 0L && data.thread.id != requestedThreadId) ||
+            (data.post.tid != 0L && data.post.tid != requestedThreadId) ||
+            (data.post.id != 0L && data.post.id.toULong() != requestedPostId)
+        ) throw TiebaApiException.MismatchedParent
         val users = buildMap {
             data.subpostListList.forEach { if (it.hasAuthor() && it.author.id > 0) put(it.author.id, it.author) }
             if (data.post.hasAuthor() && data.post.author.id > 0) put(data.post.author.id, data.post.author)

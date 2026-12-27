@@ -15,6 +15,7 @@ sealed class TiebaNetworkException(message: String, cause: Throwable? = null) : 
 
 sealed class TiebaApiException(message: String) : IOException(message) {
     data object EmptyResponse : TiebaApiException("贴吧返回了空响应。")
+    data object MismatchedParent : TiebaApiException("楼中楼与当前帖子或楼层不匹配，请刷新后重试。")
     data class Business(val code: Int, val serverMessage: String) : TiebaApiException(serverMessage)
     data class SessionExpired(val code: Int?, val serverMessage: String) : TiebaApiException("登录状态已失效：$serverMessage")
 }

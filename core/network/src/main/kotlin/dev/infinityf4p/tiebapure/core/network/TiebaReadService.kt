@@ -109,7 +109,7 @@ class DefaultTiebaReadService(
             headers = mapOf("User-Agent" to "tieba/${TiebaClientVersion.ThreadRead.value}"),
         )
         val response = transport.protobuf(request, PbFloorResponseOuterClass.PbFloorResponse.parser())
-        return TiebaProtoMapper.subposts(response, threadId, page)
+        return TiebaProtoMapper.subposts(response, threadId, postId, page)
     }
 
     override suspend fun searchThreads(

@@ -108,6 +108,28 @@ class SavedThreadBlobCodecTest {
     }
 
     @Test
+    fun baselineAllowsMissingChildNumberButRejectsInvalidKeysAndParentFloors() {
+        val source = saveSource(replyCount = 1)
+        val reply = source.loadedPosts.single()
+        val child = reply.previewSubposts.single().copy(floor = 0)
+        val visible = reply.copy(previewSubposts = listOf(child))
+        val baseline = savedThreadBaseline(
+            source.copy(page = source.page.copy(posts = listOf(visible)), loadedPosts = listOf(visible)),
+            1_800_000_000_000, SavedThreadMediaMode.TextOnly,
+        ).validated()
+        val saved = baseline.posts.last()
+        assertEquals(listOf(child), saved.subposts)
+        fun invalid(row: SavedThreadPostSnapshot) {
+            assertThrows(IllegalStateException::class.java) {
+                baseline.copy(posts = listOf(baseline.posts.first(), row)).validated()
+            }
+        }
+        invalid(saved.copy(post = reply.copy(floor = 0)))
+        invalid(saved.copy(subposts = listOf(child.copy(floor = -1))))
+        invalid(saved.copy(subposts = listOf(child.copy(id = 0u))))
+    }
+
+    @Test
     fun inferredPageCannotCertifyACompleteOfflineCopy() {
         val source = saveSource(replyCount = 1)
         val baseline = savedThreadBaseline(
