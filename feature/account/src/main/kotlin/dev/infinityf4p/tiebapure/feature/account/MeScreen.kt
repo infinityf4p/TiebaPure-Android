@@ -23,7 +23,7 @@ import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PeopleOutline
@@ -251,7 +251,7 @@ private fun LoggedOutPanel(onLogin: () -> Unit) {
                 Text("未登录也可以浏览公开帖子", style = MaterialTheme.typography.bodyLarge)
             }
             Button(onClick = onLogin, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Icon(Icons.Outlined.Login, contentDescription = null)
+                Icon(Icons.AutoMirrored.Outlined.Login, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("手机号验证码登录")
             }
