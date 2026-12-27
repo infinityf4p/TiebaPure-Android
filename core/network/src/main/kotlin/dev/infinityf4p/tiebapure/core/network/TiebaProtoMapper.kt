@@ -304,18 +304,32 @@ object TiebaProtoMapper {
                 else -> proto.zan.num
             },
             isLiked = proto.agree.hasAgree != 0,
-            previewSubposts = proto.subPostList.subPostListList.filter(::isVisibleSubpost).map { subpost(it, authors) },
+            previewSubposts = proto.subPostList.subPostListList
+                .filter(::isVisibleSubpost)
+                .map { subpost(it, authors, isPreview = true) },
         )
     }
 
-    private fun subpost(proto: SubPostList, authors: ReplyAuthors): Subpost {
+    // PBPage inserts a separate separator after the preview author. Never trim
+    // the PBFloor body, where punctuation and spaces belong to the author.
+    private fun previewBlocks(contents: List<PbContent>): List<ContentBlock> {
+        if (contents.size < 2 || contents[0].type != 0) return blocks(contents)
+        return when {
+            contents[0].text == " : " -> blocks(contents.subList(1, contents.size))
+            contents[0].text == " 回复 " && contents[1].type == 4 ->
+                listOf(ContentBlock.Text("回复 ")) + blocks(contents.subList(1, contents.size))
+            else -> blocks(contents)
+        }
+    }
+
+    private fun subpost(proto: SubPostList, authors: ReplyAuthors, isPreview: Boolean = false): Subpost {
         val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, authors.byId[proto.authorId])
         return Subpost(
             id = proto.id.toULong(),
             floor = proto.floor,
             author = author,
             ipAddress = firstNonBlankOrNull(author.ipAddress, proto.location.name),
-            blocks = authors.resolve(blocks(proto.contentList)),
+            blocks = authors.resolve(if (isPreview) previewBlocks(proto.contentList) else blocks(proto.contentList)),
             createdAtEpochSeconds = proto.time.takeIf { it != 0 }?.toLong(),
             likeCount = proto.agree.agreeNum.toInt(),
             isLiked = proto.agree.hasAgree != 0,

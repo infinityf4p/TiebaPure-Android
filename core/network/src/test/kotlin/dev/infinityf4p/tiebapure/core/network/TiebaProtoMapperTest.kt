@@ -10,6 +10,8 @@ import tieba.MediaOuterClass.Media
 import tieba.PageOuterClass.Page
 import tieba.PostOuterClass.Post
 import tieba.SubPostListOuterClass.SubPostList
+import tieba.SubPostOuterClass.SubPost
+import tieba.pbPage.PbPageResponseOuterClass.PbPageResponseData
 import tieba.pbFloor.PbFloorResponseOuterClass.PbFloorResponse
 import tieba.pbFloor.PbFloorResponseOuterClass.PbFloorResponseData
 import tieba.PbContentOuterClass.PbContent
@@ -83,6 +85,34 @@ class TiebaProtoMapperTest {
             .addMedia(Media.newBuilder().setBigPic(next)).build()
         val mapped = TiebaProtoMapper.thread(thread, emptyMap())
         assertEquals(listOf(small, next), mapped.blocks.filterIsInstance<ContentBlock.Image>().map { it.value.thumbnailUrl })
+    }
+
+    @Test
+    fun onlyPreviewDecorationIsRemovedBeforeTheReplyBody() {
+        fun text(value: String) = PbContent.newBuilder().setType(0).setText(value).build()
+        fun reply(vararg content: PbContent) = SubPostList.newBuilder()
+            .setId(99).addAllContent(content.toList()).build()
+        fun preview(vararg content: PbContent): List<ContentBlock> {
+            val post = Post.newBuilder().setId(9).setFloor(9).addContent(text("main"))
+                .setSubPostList(SubPost.newBuilder().addSubPostList(reply(*content)))
+            val data = PbPageResponseData.newBuilder().setThread(ThreadInfo.newBuilder().setId(12)).addPostList(post)
+            val page = TiebaProtoMapper.threadPage(PbPageResponse.newBuilder().setData(data).build(), 1)
+            return page.posts.single().previewSubposts.single().blocks
+        }
+        val separator = text(" : ")
+        val body = text(": 正文")
+        val mention = PbContent.newBuilder().setType(4).setUid(37).setText("小明").build()
+        assertEquals(listOf<ContentBlock>(ContentBlock.Text(": 正文")), preview(separator, body))
+        assertEquals(listOf(
+            ContentBlock.Text("回复 "), ContentBlock.Mention(37, "小明"), ContentBlock.Text(": 正文"),
+        ), preview(text(" 回复 "), mention, body))
+        assertEquals(listOf<ContentBlock>(ContentBlock.Text(" : 用户输入")), preview(text(" : 用户输入")))
+        assertEquals(listOf<ContentBlock>(ContentBlock.Text(" : ")), preview(separator))
+        val detail = PbFloorResponseData.newBuilder().setPost(Post.newBuilder().setId(9))
+            .addSubpostList(reply(separator, body))
+        val full = TiebaProtoMapper.subposts(PbFloorResponse.newBuilder().setData(detail).build(), 12, 9u, 1)
+        assertEquals(listOf<ContentBlock>(ContentBlock.Text(" : "), ContentBlock.Text(": 正文")),
+            full.subposts.single().blocks)
     }
 
     @Test
