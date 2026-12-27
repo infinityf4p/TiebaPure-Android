@@ -1,6 +1,7 @@
 package dev.infinityf4p.tiebapure.core.media
 
 import dev.infinityf4p.tiebapure.core.model.ImageContent
+import dev.infinityf4p.tiebapure.core.model.ReaderMediaLoadingPolicy
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -22,6 +23,24 @@ class ImageGalleryPolicyTest {
         assertEquals(image.originalUrl, ImageGalleryPolicy.originalUrl(image))
         assertEquals(image.originalUrl, ImageGalleryPolicy.downloadableImage(image)?.originalUrl)
         assertNull(ImageGalleryPolicy.downloadableImage(image("http://example.com/a.jpg", null)))
+    }
+
+    @Test
+    fun originalOnOpenIsOptInAndDoesNotRetryOrRefetchTheOnlySource() {
+        val preview = "https://tb2.bdstatic.com/preview.jpg"
+        val original = "https://imgsrc.baidu.com/full.jpg"
+        val candidate = image(preview, original)
+        val automatic = ReaderMediaLoadingPolicy.OriginalOnOpen
+        for (policy in ReaderMediaLoadingPolicy.entries) {
+            val expected = if (policy == automatic) original else null
+            assertEquals(expected, ImageGalleryPolicy.automaticOriginalUrl(candidate, policy, OriginalImageState.Preview))
+        }
+        for (state in listOf(OriginalImageState.Failed(null), OriginalImageState.Loading(0f), OriginalImageState.Ready)) {
+            assertNull(ImageGalleryPolicy.automaticOriginalUrl(candidate, automatic, state))
+        }
+        for (item in listOf(image(null, original), image(preview, null), image(preview, "https://example.org/file.png"))) {
+            assertNull(ImageGalleryPolicy.automaticOriginalUrl(item, automatic, OriginalImageState.Preview))
+        }
     }
 
     @Test

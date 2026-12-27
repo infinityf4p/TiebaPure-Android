@@ -145,7 +145,7 @@ internal data class RichMediaLoadingPlan(
 
     companion object {
         fun resolve(policy: ReaderMediaLoadingPolicy): RichMediaLoadingPlan = when (policy) {
-            ReaderMediaLoadingPolicy.Automatic -> RichMediaLoadingPlan(
+            ReaderMediaLoadingPolicy.Automatic, ReaderMediaLoadingPolicy.OriginalOnOpen -> RichMediaLoadingPlan(
                 loadsImagePreviewsAutomatically = true,
                 loadsVideoPreviewsAutomatically = true,
                 loadsEmoticonsAutomatically = true,

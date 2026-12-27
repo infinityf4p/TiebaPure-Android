@@ -84,10 +84,13 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import dev.infinityf4p.tiebapure.core.model.ImageContent
+import dev.infinityf4p.tiebapure.core.model.ReaderMediaLoadingPolicy
 import java.io.File
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -120,6 +123,7 @@ fun ImageGallery(
     onDismiss: () -> Unit,
     onDownload: (ImageContent) -> Unit = {},
     saveAction: ImageSaveAction? = null,
+    mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
 ) {
     if (images.isEmpty()) return
     val safeInitialPage = ImageGalleryPolicy.clampedPage(initialPage, images.size)
@@ -148,9 +152,48 @@ fun ImageGallery(
         }
     }
 
+    suspend fun loadOriginal(page: Int, url: String) {
+        if (originalJobs[page]?.isActive == true || originalStates[page] == OriginalImageState.Ready) return
+        val job = currentCoroutineContext().job
+        originalJobs[page] = job
+        originalStates[page] = OriginalImageState.Loading(0f)
+        try {
+            val file = loader.load(url) { progress ->
+                scope.launch {
+                    if (originalJobs[page] === job && job.isActive) {
+                        originalStates[page] = OriginalImageState.Loading(progress.coerceIn(0f, 1f))
+                    }
+                }
+            }
+            originalFiles[page] = file
+            originalStates[page] = OriginalImageState.Ready
+        } catch (error: CancellationException) {
+            if (originalJobs[page] === job) originalStates.remove(page)
+            throw error
+        } catch (_: Exception) {
+            originalStates[page] = OriginalImageState.Failed(null)
+        } finally {
+            if (originalJobs[page] === job) originalJobs.remove(page)
+        }
+    }
+
+    // Never start full-size downloads for pages composed ahead of a swipe.
+    // Changing the settled page cancels its automatic request. An explicit
+    // retry stays under the user's control, including after a failed load.
+    val settledPage = pagerState.settledPage.coerceIn(images.indices)
+    LaunchedEffect(images, mediaLoadingPolicy, settledPage, isClosing) {
+        if (isClosing) return@LaunchedEffect
+        val url = ImageGalleryPolicy.automaticOriginalUrl(
+            images[settledPage],
+            mediaLoadingPolicy,
+            originalStates[settledPage] ?: OriginalImageState.Preview,
+        ) ?: return@LaunchedEffect
+        loadOriginal(settledPage, url)
+    }
+
     DisposableEffect(images) {
         onDispose {
-            originalJobs.values.forEach(Job::cancel)
+            originalJobs.values.toList().forEach(Job::cancel)
             saveJobs.values.forEach(Job::cancel)
         }
     }
@@ -237,27 +280,7 @@ fun ImageGallery(
                 saveAvailable = downloadableImage != null,
                 saveState = saveState,
                 onRequestOriginal = {
-                    if (originalUrl == null) return@GalleryBottomBar
-                    if (originalJobs[currentPage]?.isActive == true) return@GalleryBottomBar
-                    originalJobs[currentPage] = scope.launch {
-                        originalStates[currentPage] = OriginalImageState.Loading(0f)
-                        try {
-                            val file = loader.load(originalUrl) { progress ->
-                                scope.launch {
-                                    if (originalStates[currentPage] is OriginalImageState.Loading) {
-                                        originalStates[currentPage] = OriginalImageState.Loading(
-                                            progress.coerceIn(0f, 1f),
-                                        )
-                                    }
-                                }
-                            }
-                            originalFiles[currentPage] = file
-                            originalStates[currentPage] = OriginalImageState.Ready
-                        } catch (error: Throwable) {
-                            if (error is CancellationException) throw error
-                            originalStates[currentPage] = OriginalImageState.Failed(null)
-                        }
-                    }
+                    if (originalUrl != null) scope.launch { loadOriginal(currentPage, originalUrl) }
                 },
                 onSave = {
                     val safeImage = downloadableImage ?: return@GalleryBottomBar
@@ -749,6 +772,16 @@ internal object ImageGalleryPolicy {
     fun previewUrl(image: ImageContent): String? =
         image.thumbnailUrl?.takeIf(MediaUrlPolicy::isAllowed)
             ?: image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)
+
+    fun automaticOriginalUrl(
+        image: ImageContent,
+        policy: ReaderMediaLoadingPolicy,
+        state: OriginalImageState,
+    ): String? {
+        if (policy != ReaderMediaLoadingPolicy.OriginalOnOpen || state != OriginalImageState.Preview) return null
+        // With a single source the gallery already loads that URL.
+        return originalUrl(image)?.takeUnless { it == previewUrl(image) }
+    }
 
     fun originalUrl(image: ImageContent): String? =
         image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)

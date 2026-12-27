@@ -1100,6 +1100,7 @@ private fun AppNavigationHost(
         mediaPreviewAction?.let { action ->
             ThreadMediaPreviewDialog(
                 action = action,
+                mediaLoadingPolicy = settings.reading.mediaLoading,
                 onDismiss = { mediaPreviewAction = null },
                 onDownloadImage = requestImageDownload,
                 saveImageAction = saveImageAction,

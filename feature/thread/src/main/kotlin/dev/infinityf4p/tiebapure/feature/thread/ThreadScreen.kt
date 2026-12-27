@@ -532,6 +532,7 @@ fun ThreadScreen(
         ImageGallery(
             images = selection.images,
             initialPage = selection.index,
+            mediaLoadingPolicy = LocalReadingPreferences.current.mediaLoading,
             onDismiss = { gallery = null },
             onDownload = onDownloadImage,
             saveAction = onSaveImage,

@@ -762,12 +762,14 @@ private fun replySortLabel(value: ThreadReplySort): String = when (value) {
 
 private fun mediaLoadingLabel(value: ReaderMediaLoadingPolicy): String = when (value) {
     ReaderMediaLoadingPolicy.Automatic -> "自动加载"
+    ReaderMediaLoadingPolicy.OriginalOnOpen -> "看图时自动加载原图"
     ReaderMediaLoadingPolicy.DataSaving -> "节省流量"
     ReaderMediaLoadingPolicy.Manual -> "手动加载"
 }
 
 private fun mediaLoadingDescription(value: ReaderMediaLoadingPolicy): String = when (value) {
     ReaderMediaLoadingPolicy.Automatic -> "自动加载媒体，失败时尝试备用地址"
+    ReaderMediaLoadingPolicy.OriginalOnOpen -> "列表使用预览，打开大图后加载当前原图，会消耗更多流量"
     ReaderMediaLoadingPolicy.DataSaving -> "自动加载预览，不额外请求备用原图"
     ReaderMediaLoadingPolicy.Manual -> "仅在点击后加载媒体"
 }
