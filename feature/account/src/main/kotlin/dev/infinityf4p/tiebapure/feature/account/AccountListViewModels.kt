@@ -192,8 +192,8 @@ class ThreadFavoritesViewModel internal constructor(
     private val _uiState = MutableStateFlow(ThreadFavoritesUiState(isLoggedIn = account != null))
     val uiState: StateFlow<ThreadFavoritesUiState> = _uiState.asStateFlow()
     private val modelScope = coroutineScope ?: viewModelScope
-    private val externallyUncollectedThreadIds = mutableSetOf<Long>()
-    private var requestGeneration = 0
+    private val removedThreadIds = mutableSetOf<Long>()
+    private var refreshPending = false
 
     init {
         if (account != null) refresh(initial = true)
@@ -223,9 +223,9 @@ class ThreadFavoritesViewModel internal constructor(
     fun onCollectionChanged(threadId: Long, collected: Boolean) {
         if (threadId <= 0 || !_uiState.value.isLoggedIn) return
         if (collected) {
-            externallyUncollectedThreadIds -= threadId
+            removedThreadIds -= threadId
         } else {
-            externallyUncollectedThreadIds += threadId
+            removedThreadIds += threadId
             _uiState.update { state ->
                 val remainingSelection = state.selectedThreadIds - threadId
                 state.copy(
@@ -237,28 +237,38 @@ class ThreadFavoritesViewModel internal constructor(
                 )
             }
         }
-        refresh()
+        if (_uiState.value.isBusy) refreshPending = true else refresh()
+    }
+
+    // Reads and removals are serialized. A collection change while one is in
+    // flight needs a single first-page read after the operation settles.
+    private fun launchOperation(block: suspend () -> Unit) {
+        modelScope.launch {
+            block()
+            if (refreshPending && !_uiState.value.isBusy) {
+                refreshPending = false
+                refresh()
+            }
+        }
     }
 
     fun refresh(initial: Boolean = false) {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy) return
-        val generation = ++requestGeneration
-        modelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isInitialLoading = initial && it.favorites.isEmpty(),
-                    isRefreshing = !initial || it.favorites.isNotEmpty(),
-                    errorMessage = null,
-                )
-            }
+        _uiState.update {
+            it.copy(
+                isInitialLoading = initial && it.favorites.isEmpty(),
+                isRefreshing = !initial || it.favorites.isNotEmpty(),
+                errorMessage = null,
+            )
+        }
+        launchOperation {
             runCatching { repository.loadFavorites(1) to repository.threadsWithReadingPosition() }
                 .onSuccess { (page, positions) ->
-                    if (generation != requestGeneration) return@onSuccess
                     _uiState.update {
                         it.copy(
                             favorites = page.favorites
-                                .filterNot { favorite -> favorite.threadId in externallyUncollectedThreadIds }
+                                .filterNot { favorite -> favorite.threadId in removedThreadIds }
                                 .distinctBy(AccountThreadFavorite::threadId),
                             threadsWithReadingPosition = positions,
                             isInitialLoading = false,
@@ -271,7 +281,6 @@ class ThreadFavoritesViewModel internal constructor(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
-                    if (generation != requestGeneration) return@onFailure
                     _uiState.update {
                         it.copy(
                             isInitialLoading = false,
@@ -286,18 +295,16 @@ class ThreadFavoritesViewModel internal constructor(
     fun loadMore() {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy || !state.hasMore) return
-        val generation = requestGeneration
-        modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        launchOperation {
             runCatching { repository.loadFavorites(state.nextPage) }
                 .onSuccess { page ->
-                    if (generation != requestGeneration) return@onSuccess
                     _uiState.update {
                         it.copy(
                             favorites = mergeFavorites(
                                 it.favorites,
                                 page.favorites.filterNot { favorite ->
-                                    favorite.threadId in externallyUncollectedThreadIds
+                                    favorite.threadId in removedThreadIds
                                 },
                             ),
                             isLoadingMore = false,
@@ -308,7 +315,6 @@ class ThreadFavoritesViewModel internal constructor(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
-                    if (generation != requestGeneration) return@onFailure
                     _uiState.update { it.copy(isLoadingMore = false, errorMessage = error.accountReadableMessage()) }
                 }
         }
@@ -317,10 +323,11 @@ class ThreadFavoritesViewModel internal constructor(
     fun removeSelected() {
         val ids = _uiState.value.selectedThreadIds
         if (ids.isEmpty() || _uiState.value.isBusy || ids.any { it in _uiState.value.unknownRemovalThreadIds }) return
-        modelScope.launch {
-            _uiState.update { it.copy(isRemoving = true, errorMessage = null) }
+        _uiState.update { it.copy(isRemoving = true, errorMessage = null) }
+        launchOperation {
             runCatching { repository.removeFavorites(ids) }
                 .onSuccess { result ->
+                    removedThreadIds += result.removedThreadIds
                     _uiState.update { it.applyingRemovalResult(result) }
                 }
                 .onFailure { error ->

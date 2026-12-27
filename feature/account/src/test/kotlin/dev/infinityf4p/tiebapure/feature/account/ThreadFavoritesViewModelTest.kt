@@ -15,6 +15,36 @@ import kotlin.test.assertTrue
 
 class ThreadFavoritesViewModelTest {
     @Test
+    fun aCollectionChangeDuringPaginationRefreshesTheFirstPageOnce() = withFavoritesScope { scope ->
+        val repository = ControllableThreadFavoritesRepository()
+        val model = ThreadFavoritesViewModel(account(), repository, scope)
+        repository.calls.single().result.complete(page(favorite(1)).copy(hasMore = true))
+        model.loadMore()
+        model.onCollectionChanged(3, collected = true)
+        model.onCollectionChanged(4, collected = true)
+        repository.calls.last().result.complete(page(favorite(2)).copy(currentPage = 2))
+        assertEquals(listOf(1, 2, 1), repository.calls.map { it.page })
+        repository.calls.last().result.complete(page(favorite(4), favorite(3), favorite(2)))
+        assertEquals(listOf(4L, 3L, 2L), model.uiState.value.favorites.map { it.threadId })
+        assertFalse(model.uiState.value.isBusy)
+    }
+
+    @Test
+    fun deletedFavoritesCannotReturnOnAnOverlappingLaterPage() = withFavoritesScope { scope ->
+        val repository = ControllableThreadFavoritesRepository()
+        val model = ThreadFavoritesViewModel(account(), repository, scope)
+        repository.calls.single().result.complete(page(favorite(1)).copy(hasMore = true))
+        model.toggleSelection(1)
+        model.removeSelected()
+        model.loadMore()
+        repository.calls.last().result.complete(page(favorite(1), favorite(2)).copy(currentPage = 2))
+        assertEquals(listOf(2L), model.uiState.value.favorites.map { it.threadId })
+        model.onCollectionChanged(1, collected = true)
+        repository.calls.last().result.complete(page(favorite(1), favorite(2)))
+        assertEquals(listOf(1L, 2L), model.uiState.value.favorites.map { it.threadId })
+    }
+
+    @Test
     fun confirmedUnfavoriteRemovesImmediatelyAndFiltersStaleRefresh() = withFavoritesScope { scope ->
         val repository = ControllableThreadFavoritesRepository()
         val viewModel = ThreadFavoritesViewModel(account(), repository, scope)
