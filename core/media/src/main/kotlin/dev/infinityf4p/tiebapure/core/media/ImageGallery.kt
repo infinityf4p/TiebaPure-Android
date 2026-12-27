@@ -715,7 +715,7 @@ private fun ZoomableImage(
             AsyncImage(
                 model = resolvedModel,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("image-gallery-bitmap"),
                 contentScale = ContentScale.Fit,
                 onSuccess = { loadState = GalleryImageLoadState.Ready },
                 onError = { loadState = GalleryImageLoadState.Failed },
@@ -728,7 +728,7 @@ private fun ZoomableImage(
             ) {
                 CircularProgressIndicator(
                     progress = { state.progress ?: 0f },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(32.dp).testTag("image-gallery-progress"),
                     color = Color.White,
                     trackColor = Color.White.copy(alpha = 0.2f),
                 )
@@ -769,9 +769,12 @@ internal object ImageGalleryPolicy {
     fun pageKey(image: ImageContent, index: Int): String =
         "$index|${image.originalUrl.orEmpty()}|${image.thumbnailUrl.orEmpty()}"
 
+    private fun isGallerySource(url: String): Boolean =
+        MediaUrlPolicy.isAllowed(url) || OfflineMediaPolicy.isCandidate(url)
+
     fun previewUrl(image: ImageContent): String? =
-        image.thumbnailUrl?.takeIf(MediaUrlPolicy::isAllowed)
-            ?: image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)
+        image.thumbnailUrl?.takeIf(::isGallerySource)
+            ?: image.originalUrl?.takeIf(::isGallerySource)
 
     fun automaticOriginalUrl(
         image: ImageContent,
@@ -784,7 +787,7 @@ internal object ImageGalleryPolicy {
     }
 
     fun originalUrl(image: ImageContent): String? =
-        image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)
+        image.originalUrl?.takeIf(::isGallerySource)
 
     fun downloadableImage(image: ImageContent): ImageContent? {
         val url = originalUrl(image) ?: previewUrl(image) ?: return null

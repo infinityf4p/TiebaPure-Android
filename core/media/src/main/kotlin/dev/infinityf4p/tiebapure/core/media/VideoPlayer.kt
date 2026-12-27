@@ -151,9 +151,9 @@ fun VideoPlayer(
     onDismiss: () -> Unit,
 ) {
     val videoUrl = video.videoUrl?.takeIf {
-        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.isFileUrl(it)
+        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.isCandidate(it)
     }
-    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.isFileUrl(it) }
+    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.isCandidate(it) }
     val webUrl = video.webUrl?.takeIf(MediaUrlPolicy::isAllowed)
     val context = LocalContext.current.applicationContext
     val downloader = remember { SecureVideoDownloadClient(context) }

@@ -34,6 +34,20 @@ class OfflineMediaDeviceTest {
         }
     }
 
+    @Test fun onlyRegisteredLocalImagesAreCandidatesAndSymlinksAreCheckedAtReadTime() = withRoot { context, root ->
+        val outside = File(context.cacheDir, "outside.png").apply { writeText("GIF89a...") }
+        val link = File(root, "link.png")
+        android.system.Os.symlink(outside.absolutePath, link.absolutePath)
+        val uri = Uri.fromFile(link).toString()
+        assertFalse(OfflineMediaPolicy.isCandidate(Uri.fromFile(outside).toString()))
+        assertFalse(OfflineMediaPolicy.isCandidate("file://elsewhere" + link.absolutePath))
+        assertFalse(OfflineMediaPolicy.isCandidate(Uri.fromFile(File(root, "../outside.png")).toString()))
+        assertTrue(OfflineMediaPolicy.resolve(uri) == null)
+        assertTrue(runCatching { SecureImageDownloadClient(context).download(uri).use {} }.isFailure)
+        assertTrue(File(context.cacheDir, "image-exports").list().orEmpty().isEmpty())
+        assertTrue(outside.exists())
+    }
+
     @Test fun exportingFromOfflineStorageReleasesOnlyTheCopy() = withRoot { context, root ->
         val image = File(root, "local").apply { writeText("GIF89a...") }
         val uri = Uri.fromFile(image).toString()

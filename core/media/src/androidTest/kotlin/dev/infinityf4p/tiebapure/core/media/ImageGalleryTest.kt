@@ -1,5 +1,7 @@
 package dev.infinityf4p.tiebapure.core.media
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -13,9 +15,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.model.ImageContent
+import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Rule
 import org.junit.Test
@@ -72,6 +77,50 @@ class ImageGalleryTest {
             composeRule.onAllNodesWithTag("image-gallery-save-success").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("图片已保存到相册").assertIsDisplayed()
+    }
+
+    @Test
+    fun savedThreadCanOpenAndExportAnOfflineImageWithoutExposingItsPath() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "gallery-${UUID.randomUUID()}")
+        OfflineMediaPolicy.registerRoot(root)
+        try {
+            val local = File(root, "offline.png")
+            val bitmap = Bitmap.createBitmap(16, 32, Bitmap.Config.ARGB_8888)
+            local.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            val uri = Uri.fromFile(local).toString()
+            val photo = image(uri, uri)
+            val client = SecureImageDownloadClient(context)
+            check(ImageGalleryPolicy.originalUrl(image("file:///outside/a.jpg", "file:///outside/b.jpg")) == null)
+            check(!ImageGalleryPolicy.sourceDescription(photo, false).contains(root.name))
+            composeRule.setContent {
+                TiebaPureTheme(darkTheme = true) {
+                    ImageGallery(
+                        images = listOf(photo),
+                        initialPage = 0,
+                        onDismiss = {},
+                        saveAction = { selected, _ ->
+                            check(selected.originalUrl == uri)
+                            client.download(uri).use { check(it.file.readBytes().contentEquals(local.readBytes())) }
+                        },
+                    )
+                }
+            }
+            composeRule.onNodeWithTag("image-gallery-save").assertIsEnabled().performClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("image-gallery-save-success").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("image-gallery-progress").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("image-gallery-bitmap").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("image-gallery-retry").assertDoesNotExist()
+            composeRule.onNodeWithTag("image-gallery-image").assertIsDisplayed()
+            check(local.exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test
