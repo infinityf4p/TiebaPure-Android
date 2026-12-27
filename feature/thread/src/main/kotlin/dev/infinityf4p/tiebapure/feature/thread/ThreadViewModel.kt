@@ -3,6 +3,7 @@ package dev.infinityf4p.tiebapure.feature.thread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Post
 import dev.infinityf4p.tiebapure.core.model.Subpost
 import dev.infinityf4p.tiebapure.core.model.TiebaLikeObjectType
@@ -652,13 +653,15 @@ internal fun mergePosts(
     mainPostId: ULong?,
 ): List<Post> = buildList {
     val ids = mutableSetOf<ULong>()
-    (current + incoming).forEach { post ->
-        if (post.id != mainPostId && ids.add(post.id)) add(post)
+    for (page in listOf(current, incoming)) {
+        for (post in page) {
+            if (post.id != mainPostId && ids.add(post.id)) add(post)
+        }
     }
 }
 
 private fun mergeSubposts(current: List<Subpost>, incoming: List<Subpost>): List<Subpost> =
-    (current + incoming).distinctBy(Subpost::id)
+    current.mergePageBy(incoming, Subpost::id)
 
 private fun mergeThreadMetadata(current: ThreadPage?, next: ThreadPage): ThreadPage = next.copy(
     thread = current?.thread?.let { previous ->

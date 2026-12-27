@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Account
 import dev.infinityf4p.tiebapure.core.model.AccountThreadFavorite
 import dev.infinityf4p.tiebapure.core.model.BrowsingHistoryEntry
@@ -499,12 +500,12 @@ internal fun filterHistory(
 }
 
 internal fun mergeMessages(existing: List<TiebaMessage>, incoming: List<TiebaMessage>): List<TiebaMessage> =
-    (existing + incoming).distinctBy(TiebaMessage::id)
+    existing.mergePageBy(incoming, TiebaMessage::id)
 
 internal fun mergeFavorites(
     existing: List<AccountThreadFavorite>,
     incoming: List<AccountThreadFavorite>,
-): List<AccountThreadFavorite> = (existing + incoming).distinctBy(AccountThreadFavorite::threadId)
+): List<AccountThreadFavorite> = existing.mergePageBy(incoming, AccountThreadFavorite::threadId)
 
 private fun ThreadFavoritesUiState.retainingVisibleSelection(): ThreadFavoritesUiState {
     val visible = visibleFavorites.mapTo(mutableSetOf()) { it.favorite.threadId }

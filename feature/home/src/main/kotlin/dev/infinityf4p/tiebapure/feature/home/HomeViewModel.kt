@@ -2,6 +2,8 @@ package dev.infinityf4p.tiebapure.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.DuplicatePolicy
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Forum
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
@@ -78,7 +80,7 @@ class HomeViewModel(
                     errorMessage = null,
                 )
             }
-            val result = runCatching { loadRefreshFeed() }
+            val result = runCatching { loadRefreshFeed(allowPartial = snapshot.threads.isEmpty()) }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             if (generation != requestGeneration) return@launch
             if (showsRefreshIndicator) {
@@ -90,8 +92,9 @@ class HomeViewModel(
                     if (generation != requestGeneration) return@onSuccess
                     failedLoadOperation = null
                     _uiState.update { current ->
+                        val merged = refreshThreads(current.threads, page.threads)
                         current.copy(
-                            threads = refreshThreads(current.threads, page.threads),
+                            threads = merged,
                             isInitialLoading = false,
                             isRefreshing = false,
                             isLoadingMore = false,
@@ -100,7 +103,7 @@ class HomeViewModel(
                             } else {
                                 current.refreshCommitVersion
                             },
-                            hasMore = page.hasMore,
+                            hasMore = page.hasMore && merged.size < HomeFeedMaximumItemCount,
                             nextPage = page.currentPage + 1,
                             updatingLikeThreadIds = emptySet(),
                             unknownLikeThreadIds = emptySet(),
@@ -125,11 +128,18 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun loadRefreshFeed(): HomeFeedPage {
+    private suspend fun loadRefreshFeed(allowPartial: Boolean): HomeFeedPage {
         val firstPage = repository.loadFeed(page = 1)
         if (!firstPage.hasMore) return firstPage
 
-        val secondPage = repository.loadFeed(page = firstPage.currentPage + 1)
+        val secondPage = try {
+            repository.loadFeed(page = firstPage.currentPage + 1)
+        } catch (error: Exception) {
+            // A cold start can still display page one and retry page two on scroll.
+            // Keep a cached feed intact if an explicit refresh could not finish.
+            if (error is CancellationException || !allowPartial || firstPage.threads.isEmpty()) throw error
+            return firstPage
+        }
         return secondPage.copy(
             threads = mergeThreads(firstPage.threads, secondPage.threads),
         )
@@ -149,10 +159,11 @@ class HomeViewModel(
                     if (generation != requestGeneration) return@onSuccess
                     failedLoadOperation = null
                     _uiState.update { current ->
+                        val merged = mergeThreads(current.threads, page.threads)
                         current.copy(
-                            threads = mergeThreads(current.threads, page.threads),
+                            threads = merged,
                             isLoadingMore = false,
-                            hasMore = page.hasMore,
+                            hasMore = page.hasMore && merged.size < HomeFeedMaximumItemCount,
                             nextPage = page.currentPage + 1,
                         )
                     }
@@ -250,24 +261,14 @@ internal fun applyThreadLikeState(
 internal fun mergeThreads(
     existing: List<ThreadSummary>,
     incoming: List<ThreadSummary>,
-): List<ThreadSummary> {
-    val merged = LinkedHashMap<Long, ThreadSummary>(existing.size + incoming.size)
-    existing.forEach { merged[it.id] = it }
-    incoming.forEach { merged[it.id] = it }
-    return merged.values.take(HomeFeedMaximumItemCount)
-}
+): List<ThreadSummary> =
+    existing.mergePageBy(incoming, ThreadSummary::id, DuplicatePolicy.Update, HomeFeedMaximumItemCount)
 
 internal fun refreshThreads(
     existing: List<ThreadSummary>,
     incoming: List<ThreadSummary>,
-): List<ThreadSummary> {
-    val seen = HashSet<Long>(existing.size + incoming.size)
-    return (incoming + existing)
-        .asSequence()
-        .filter { seen.add(it.id) }
-        .take(HomeFeedMaximumItemCount)
-        .toList()
-}
+): List<ThreadSummary> =
+    incoming.mergePageBy(existing, ThreadSummary::id, limit = HomeFeedMaximumItemCount)
 
 private const val HomeFeedMaximumItemCount = 300
 

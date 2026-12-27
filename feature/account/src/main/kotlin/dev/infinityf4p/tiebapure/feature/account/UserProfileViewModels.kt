@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.OwnThreadDeletionTarget
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserContentVisibility
@@ -325,7 +326,7 @@ internal fun UserProfile.withFollow(followed: Boolean): UserProfile {
 }
 
 internal fun mergeProfileThreads(existing: List<ThreadSummary>, incoming: List<ThreadSummary>): List<ThreadSummary> =
-    (existing + incoming).distinctBy(ThreadSummary::id)
+    existing.mergePageBy(incoming, ThreadSummary::id)
 
 internal fun mergeUsers(existing: List<UserSummary>, incoming: List<UserSummary>): List<UserSummary> =
-    (existing + incoming).distinctBy(UserSummary::id)
+    existing.mergePageBy(incoming, UserSummary::id)

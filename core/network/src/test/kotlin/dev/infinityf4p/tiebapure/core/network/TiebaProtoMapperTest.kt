@@ -5,9 +5,48 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import okio.ByteString.Companion.decodeHex
+import tieba.MediaOuterClass.Media
+import tieba.PbContentOuterClass.PbContent
+import tieba.ThreadInfoOuterClass.ThreadInfo
+import tieba.UserOuterClass.User
 import tieba.pbPage.PbPageResponseOuterClass.PbPageResponse
 
 class TiebaProtoMapperTest {
+    @Test
+    fun resolvesStructuredAndSplitRepliesWithoutGuessingAmbiguousNames() {
+        fun user(id: Long, name: String, display: String) =
+            User.newBuilder().setId(id).setName(name).setNameShow(display).build()
+        val authors = ReplyAuthors(listOf(
+            user(1, "alice", "ALICE"), user(2, "bob", "BOB"), user(3, "Alice3", "Ａｌｉｃｅ"),
+        ).associateBy { it.id })
+        val blocks = listOf(
+            ContentBlock.Text("回"), ContentBlock.Text("复 @Bo"), ContentBlock.Text("b：正文"),
+            ContentBlock.Mention(null, "alice"), ContentBlock.Mention(null, "BOB"),
+            ContentBlock.Mention(9, "bob"),
+        )
+        assertEquals(listOf(
+            ContentBlock.Text("回复 "), ContentBlock.Mention(2, "@Bob"), ContentBlock.Text("：正文"),
+            ContentBlock.Mention(null, "alice"), ContentBlock.Mention(2, "BOB"),
+            ContentBlock.Mention(9, "bob"),
+        ), authors.resolve(blocks))
+        val unrelated = listOf(ContentBlock.Text("前文"), ContentBlock.Text("回复 bob：后文"))
+        assertEquals(unrelated, authors.resolve(unrelated))
+    }
+
+    @Test
+    fun mediaDeduplicationHandlesThumbnailOriginalOverlapAndRepeatedItems() {
+        val small = "https://tiebapic.baidu.com/thumbnail.jpg"
+        val full = "https://tiebapic.baidu.com/original.jpg"
+        val next = "https://tiebapic.baidu.com/other.jpg"
+        val thread = ThreadInfo.newBuilder().setId(42)
+            .addFirstPostContent(PbContent.newBuilder().setType(3).setCdnSrc(small).setOriginSrc(full))
+            .addMedia(Media.newBuilder().setBigPic(full))
+            .addMedia(Media.newBuilder().setBigPic(next))
+            .addMedia(Media.newBuilder().setBigPic(next)).build()
+        val mapped = TiebaProtoMapper.thread(thread, emptyMap())
+        assertEquals(listOf(small, next), mapped.blocks.filterIsInstance<ContentBlock.Image>().map { it.value.thumbnailUrl })
+    }
+
     @Test
     fun replyMetadataKeepsNormalFloorsAndNestedRepliesButNotFoldedFloors() {
         // Hand-encoded PbPageResponse, mirrored by iOS FixtureDecodingTests.

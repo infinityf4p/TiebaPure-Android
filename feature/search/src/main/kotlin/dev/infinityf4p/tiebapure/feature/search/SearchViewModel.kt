@@ -2,6 +2,8 @@ package dev.infinityf4p.tiebapure.feature.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.DuplicatePolicy
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Forum
 import dev.infinityf4p.tiebapure.core.model.SearchForumResult
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
@@ -330,12 +332,8 @@ class SearchViewModel private constructor(
 internal fun normalizeHistory(values: List<String>): List<String> =
     values.map(String::trim).filter(String::isNotEmpty).distinct().take(20)
 
-internal fun mergeSearchItems(existing: List<SearchItem>, incoming: List<SearchItem>): List<SearchItem> {
-    val values = LinkedHashMap<String, SearchItem>(existing.size + incoming.size)
-    existing.forEach { values[it.stableId] = it }
-    incoming.forEach { values[it.stableId] = it }
-    return values.values.toList()
-}
+internal fun mergeSearchItems(existing: List<SearchItem>, incoming: List<SearchItem>): List<SearchItem> =
+    existing.mergePageBy(incoming, SearchItem::stableId, DuplicatePolicy.Update)
 
 data class SearchCallbacks(
     val onBack: () -> Unit = {},

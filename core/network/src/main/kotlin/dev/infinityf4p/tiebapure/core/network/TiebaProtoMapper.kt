@@ -83,11 +83,10 @@ object TiebaProtoMapper {
             data.hasFirstFloorPost() && data.firstFloorPost.id != 0L -> data.firstFloorPost
             else -> data.postListList.firstOrNull { it.floor == 1 && it.id != 0L }
         }
-        val posts = data.postListList
-            .filter(::isVisiblePost)
-            .map { post(it, users, mappedThread.id) }
-            .map { enrichAuthorIp(it, mappedThread) }
-        val mainPost = rawMain?.let { enrichAuthorIp(post(it, users, mappedThread.id), mappedThread) }
+        val authors = ReplyAuthors(users)
+        fun mapPost(raw: ProtoPost) = enrichAuthorIp(post(raw, authors, mappedThread.id), mappedThread)
+        val posts = data.postListList.mapNotNull { row -> row.takeIf(::isVisiblePost)?.let(::mapPost) }
+        val mainPost = rawMain?.let(::mapPost)
         return ThreadPage(
             thread = mappedThread,
             forum = forum,
@@ -113,9 +112,10 @@ object TiebaProtoMapper {
             if (data.post.hasAuthor() && data.post.author.id > 0) put(data.post.author.id, data.post.author)
         }
         val threadId = data.thread.id.takeIf { it > 0 } ?: requestedThreadId
+        val authors = ReplyAuthors(users)
         return SubpostPage(
-            parentPost = post(data.post, users, threadId),
-            subposts = data.subpostListList.map { subpost(it, users) },
+            parentPost = post(data.post, authors, threadId),
+            subposts = data.subpostListList.map { subpost(it, authors) },
             currentPage = data.page.currentPage.takeIf { it > 0 } ?: requestedPage,
             totalPage = data.page.totalPage,
             hasMore = data.page.currentPage < data.page.totalPage || data.page.hasMore != 0,
@@ -209,9 +209,7 @@ object TiebaProtoMapper {
         val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, usersById[proto.authorId])
         val blocks = blocks(proto.firstPostContentList).toMutableList()
         appendUniqueVoices(blocks, proto.voiceInfoList)
-        proto.mediaList.mapNotNull(::image).forEach { candidate ->
-            if (blocks.none { sameImage(it, candidate) }) blocks += candidate
-        }
+        appendUniqueImages(blocks, proto.mediaList)
         if (proto.hasVideoInfo()) {
             video(proto.videoInfo)?.let { candidate ->
                 val index = blocks.indexOfFirst { it is ContentBlock.Video }
@@ -249,9 +247,7 @@ object TiebaProtoMapper {
             val fallback = item.abstractThreadList.joinToString("") { it.text }.ifBlank { item.contentThread }
             if (fallback.isNotBlank()) content += ContentBlock.Text(fallback)
         }
-        item.mediaList.mapNotNull(::image).forEach { candidate ->
-            if (content.none { sameImage(it, candidate) }) content += candidate
-        }
+        appendUniqueImages(content, item.mediaList)
         val richTitle = blocks(item.richTitleList).joinToString("") { plainText(it) }
         val authorName = firstNonBlank(item.nameShow, item.userName, item.userId.takeIf { it != 0L }?.let { "用户$it" }.orEmpty())
         return ThreadSummary(
@@ -275,8 +271,8 @@ object TiebaProtoMapper {
         )
     }
 
-    private fun post(proto: ProtoPost, usersById: Map<Long, User>, threadId: Long): Post {
-        val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, usersById[proto.authorId])
+    private fun post(proto: ProtoPost, authors: ReplyAuthors, threadId: Long): Post {
+        val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, authors.byId[proto.authorId])
         return Post(
             id = proto.id.toULong(),
             threadId = threadId.takeIf { it != 0L } ?: proto.tid,
@@ -292,18 +288,18 @@ object TiebaProtoMapper {
                 else -> proto.zan.num
             },
             isLiked = proto.agree.hasAgree != 0,
-            previewSubposts = proto.subPostList.subPostListList.filter(::isVisibleSubpost).map { subpost(it, usersById) },
+            previewSubposts = proto.subPostList.subPostListList.filter(::isVisibleSubpost).map { subpost(it, authors) },
         )
     }
 
-    private fun subpost(proto: SubPostList, usersById: Map<Long, User>): Subpost {
-        val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, usersById[proto.authorId])
+    private fun subpost(proto: SubPostList, authors: ReplyAuthors): Subpost {
+        val author = user(if (proto.hasAuthor()) proto.author else User.getDefaultInstance(), proto.authorId, authors.byId[proto.authorId])
         return Subpost(
             id = proto.id.toULong(),
             floor = proto.floor,
             author = author,
             ipAddress = firstNonBlankOrNull(author.ipAddress, proto.location.name),
-            blocks = resolveReplyTarget(blocks(proto.contentList), usersById),
+            blocks = authors.resolve(blocks(proto.contentList)),
             createdAtEpochSeconds = proto.time.takeIf { it != 0 }?.toLong(),
             likeCount = proto.agree.agreeNum.toInt(),
             isLiked = proto.agree.hasAgree != 0,
@@ -323,14 +319,17 @@ object TiebaProtoMapper {
         2 -> firstNonBlank(content.c, content.text).takeIf(String::isNotBlank)?.let { listOf(ContentBlock.Emoticon(it)) }.orEmpty()
         3, 20 -> image(content)?.let(::listOf).orEmpty()
         4 -> listOf(ContentBlock.Mention(content.uid.takeIf { it != 0L }, content.text))
-        5 -> listOf(ContentBlock.Video(VideoContent(
-            videoUrl = TiebaRemoteUrl.normalize(content.link),
-            coverUrl = TiebaRemoteUrl.normalize(firstNonBlank(content.src, content.cdnSrc)),
-            webUrl = TiebaRemoteUrl.normalize(content.text),
-            width = parseSize(content.bsize, content.width, content.height).first,
-            height = parseSize(content.bsize, content.width, content.height).second,
-            durationSeconds = content.duringTime,
-        )))
+        5 -> {
+            val (width, height) = parseSize(content.bsize, content.width, content.height)
+            listOf(ContentBlock.Video(VideoContent(
+                videoUrl = TiebaRemoteUrl.normalize(content.link),
+                coverUrl = TiebaRemoteUrl.normalize(firstNonBlank(content.src, content.cdnSrc)),
+                webUrl = TiebaRemoteUrl.normalize(content.text),
+                width = width,
+                height = height,
+                durationSeconds = content.duringTime,
+            )))
+        }
         10 -> VoiceContent.create(content.voiceMD5, content.duringTime)?.let { listOf(ContentBlock.Voice(it)) }.orEmpty()
         else -> content.text.takeIf(String::isNotBlank)?.let { listOf(ContentBlock.Text(it)) }.orEmpty()
     }
@@ -428,11 +427,20 @@ object TiebaProtoMapper {
         }
     }
 
-    private fun sameImage(left: ContentBlock, right: ContentBlock): Boolean {
-        if (left !is ContentBlock.Image || right !is ContentBlock.Image) return false
-        val a = listOfNotNull(left.value.thumbnailUrl, left.value.originalUrl)
-        val b = listOfNotNull(right.value.thumbnailUrl, right.value.originalUrl)
-        return a.any(b::contains)
+    private fun appendUniqueImages(blocks: MutableList<ContentBlock>, media: List<Media>) {
+        if (media.isEmpty()) return
+        val urls = mutableSetOf<String>()
+        fun remember(image: ImageContent) {
+            image.thumbnailUrl?.let(urls::add)
+            image.originalUrl?.let(urls::add)
+        }
+        blocks.forEach { if (it is ContentBlock.Image) remember(it.value) }
+        for (item in media) {
+            val block = image(item) ?: continue
+            if (block.value.thumbnailUrl in urls || block.value.originalUrl in urls) continue
+            remember(block.value)
+            blocks += block
+        }
     }
 
     private fun mergeVideo(existing: ContentBlock, new: ContentBlock.Video): ContentBlock.Video {
@@ -446,24 +454,6 @@ object TiebaProtoMapper {
             height = firstPositive(old.height, value.height),
             durationSeconds = firstPositive(old.durationSeconds, value.durationSeconds),
         ))
-    }
-
-    private fun resolveReplyTarget(blocks: List<ContentBlock>, users: Map<Long, User>): List<ContentBlock> {
-        val first = blocks.firstOrNull() as? ContentBlock.Text ?: return blocks
-        val match = REPLY_PREFIX.find(first.value) ?: return blocks
-        val shown = match.groupValues[1].trim()
-        if (shown.isEmpty()) return blocks
-        val normalized = normalizeName(shown)
-        val matches = users.values.filter { normalizeName(it.nameShow) == normalized || normalizeName(it.name) == normalized }
-            .map(User::getId).filter { it > 0 }.distinct()
-        val replacement = buildList {
-            if (match.range.first > 0) add(ContentBlock.Text(first.value.substring(0, match.range.first)))
-            add(ContentBlock.Text(match.value.substringBefore(shown)))
-            add(ContentBlock.Mention(matches.singleOrNull(), shown))
-            val delimiterAndRest = match.value.substring(match.value.indexOf(shown) + shown.length)
-            add(ContentBlock.Text(delimiterAndRest + first.value.substring(match.range.last + 1)))
-        }
-        return replacement + blocks.drop(1)
     }
 
     private fun parseSize(value: String, fallbackWidth: Int, fallbackHeight: Int): Pair<Int, Int> {
@@ -491,10 +481,8 @@ object TiebaProtoMapper {
     private fun firstNonBlankOrNull(vararg values: String?): String? = firstNonBlank(*values).ifBlank { null }
     private fun firstNonZero(vararg values: Int?): Int? = values.firstOrNull { it != null && it != 0 }
     private fun firstPositive(vararg values: Int): Int = values.firstOrNull { it > 0 } ?: 0
-    private fun normalizeName(value: String) = value.trim().trimStart('@').trim().lowercase()
     private fun Int.toUnsignedLongOrNull(): Long? = (toLong() and 0xffffffffL).takeIf { it > 0 }
 
-    private val REPLY_PREFIX = Regex("^回复\\s*([^:：]+)[:：]")
 }
 
 internal object TiebaRemoteUrl {
