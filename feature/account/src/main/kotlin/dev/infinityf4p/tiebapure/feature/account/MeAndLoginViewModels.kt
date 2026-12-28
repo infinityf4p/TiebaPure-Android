@@ -138,6 +138,7 @@ class MeViewModel internal constructor(
 }
 
 data class LoginUiState(
+    val attempt: LoginAttempt = LoginAttempt(),
     val isValidating: Boolean = false,
     val errorMessage: String? = null,
     val account: Account? = null,
@@ -153,27 +154,39 @@ class LoginViewModel(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
-    fun complete(cookies: BaiduLoginCookies) {
+    fun startLogin(method: LoginMethod) {
+        _uiState.update {
+            if (it.acceptsWebCallbacks) LoginUiState(attempt = LoginAttempt(method)) else it
+        }
+    }
+
+    fun complete(attempt: LoginAttempt, cookies: BaiduLoginCookies) {
         val current = _uiState.value
-        if (!current.acceptsWebCallbacks || !_uiState.compareAndSet(current, LoginUiState(isValidating = true))) return
+        if (!current.acceptsWebCallbacks || current.attempt !== attempt) return
+        val validating = LoginUiState(attempt = attempt, isValidating = true)
+        if (!_uiState.compareAndSet(current, validating)) return
         viewModelScope.launch {
             try {
-                _uiState.value = LoginUiState(account = repository.completeLogin(cookies))
+                _uiState.value = LoginUiState(attempt = attempt, account = repository.completeLogin(cookies))
             } catch (error: CancellationException) {
-                _uiState.value = LoginUiState()
+                _uiState.value = LoginUiState(attempt = LoginAttempt(attempt.method))
                 throw error
             } catch (error: Exception) {
-                _uiState.value = LoginUiState(validationError = error.accountReadableMessage())
+                _uiState.value = LoginUiState(attempt = attempt, validationError = error.accountReadableMessage())
             }
         }
     }
 
-    fun retryLogin() {
-        _uiState.update { if (it.validationError != null) LoginUiState() else it }
+    fun retryLogin(method: LoginMethod) {
+        _uiState.update {
+            if (it.validationError != null) LoginUiState(attempt = LoginAttempt(method)) else it
+        }
     }
 
-    fun reportWebError(message: String) {
-        _uiState.update { if (it.acceptsWebCallbacks) it.copy(errorMessage = message) else it }
+    fun reportWebError(attempt: LoginAttempt, message: String) {
+        _uiState.update {
+            if (it.acceptsWebCallbacks && it.attempt === attempt) it.copy(errorMessage = message) else it
+        }
     }
 
     fun consumeError() {
