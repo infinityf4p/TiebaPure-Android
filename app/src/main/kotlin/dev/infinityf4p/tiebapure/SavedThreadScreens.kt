@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,7 +84,7 @@ fun SavedThreadsRoute(
     onOpen: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var readAttempt by remember(repository) { mutableStateOf(0) }
+    var readAttempt by remember(repository) { mutableIntStateOf(0) }
     val library by remember(repository, readAttempt) {
         repository.entries.map { Result.success(it) }.catch { emit(Result.failure(it)) }
     }.collectAsStateWithLifecycle(initialValue = null)
@@ -445,7 +446,7 @@ fun SavedThreadDetailRoute(
     onSaveImage: ImageSaveAction?,
     modifier: Modifier = Modifier,
 ) {
-    var attempt by remember(threadId) { mutableStateOf(0) }
+    var attempt by remember(threadId) { mutableIntStateOf(0) }
     var snapshot by remember(repository, threadId) { mutableStateOf<SavedThreadSnapshot?>(null) }
     var errorMessage by remember(repository, threadId, attempt) { mutableStateOf<String?>(null) }
     LaunchedEffect(repository, threadId, attempt) {
