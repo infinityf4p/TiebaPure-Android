@@ -16,6 +16,50 @@ import okhttp3.OkHttpClient
 
 class TiebaAccountServiceTest {
     @Test
+    fun postingPreflightUsesAFreshTokenForTheActiveAccount() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().body(
+            """{"error_code":"0","user":{"id":"42"},"anti":{"tbs":" new-token "}}""",
+        ).build())
+        assertEquals("new-token", runBlocking { service.strictlyRefreshedPostingTbs(testAccount()) })
+        assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("/c/s/login", request.url.encodedPath)
+        assertEquals("bduss", request.formFields()["bdusstoken"])
+    }
+
+    @Test
+    fun postingPreflightNeverSubstitutesACachedOrDifferentAccountsToken() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        fun refresh(body: String) = runBlocking {
+            server.enqueue(MockResponse.Builder().body(body).build())
+            service.strictlyRefreshedPostingTbs(testAccount())
+        }
+        assertFailsWith<ContentSubmissionException.SessionExpired> {
+            refresh("""{"error_code":0,"user":{"id":"999"},"anti":{"tbs":"not-mine"}}""")
+        }
+        assertFailsWith<TiebaApiException.SessionExpired> {
+            refresh("""{"error_code":110001,"anti":{"tbs":"expired"}}""")
+        }
+        assertFailsWith<TiebaMutationException.MissingTbs> {
+            refresh("""{"error_code":0,"anti":{"tbs":"  "}}""")
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun postingPreflightRejectsCleartextDowngradesBeforeSendingAnythingElse() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().code(301).addHeader(
+            "Location", "http://tieba.baidu.com/dc/common/tbs",
+        ).build())
+        assertFailsWith<TiebaNetworkException.UnsafeRedirect> {
+            runBlocking { service.strictlyRefreshedPostingTbs(testAccount()) }
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun incompleteMembershipCannotBeMistakenForAnAlreadyFollowedForum() {
         for (data in listOf("null", "{}", """{"user_forum_info":{}}""")) {
             assertFailsWith<TiebaNetworkException.Decode> {

@@ -75,7 +75,6 @@ data class TiebaEndpoint(
         val AgreePost = endpoint(PROTOBUF, "/c/c/agree/opAgree", EndpointAccess.AuthenticatedWrite)
         val ReplyMessages = endpoint(APP, "/c/u/feed/replyme", EndpointAccess.AuthenticatedRead)
         val MentionMessages = endpoint(APP, "/c/u/feed/atme", EndpointAccess.AuthenticatedRead)
-        val WebTbs = endpoint(WEB, "/dc/common/tbs", EndpointAccess.AuthenticatedRead)
         val WebAddThread = endpoint(WEB, "/f/commit/thread/add", EndpointAccess.AuthenticatedWrite)
         val AddPost = endpoint(PROTOBUF, "/c/c/post/add", EndpointAccess.AuthenticatedWrite, "cmd" to "309731")
         val UploadPicture = endpoint(PROTOBUF, "/c/s/uploadPicture", EndpointAccess.AuthenticatedWrite)
@@ -128,7 +127,6 @@ data class TiebaEndpoint(
             AgreePost,
             ReplyMessages,
             MentionMessages,
-            WebTbs,
             WebAddThread,
             AddPost,
             UploadPicture,

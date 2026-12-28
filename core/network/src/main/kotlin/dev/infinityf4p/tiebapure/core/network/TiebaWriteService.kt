@@ -119,7 +119,7 @@ class DefaultTiebaWriteService(
     }
 
     private suspend fun submitThread(account: Account, request: ContentSubmissionRequest): ContentSubmissionReceipt {
-        val tbs = sessions.strictlyRefreshedWebTbs(account)
+        val tbs = sessions.strictlyRefreshedPostingTbs(account)
         val mutation = TiebaMutationHttpRequestFactory.webNewThread(account, tbs, request, requestBuilder, clock.now())
         return decodeFinalSubmission(mutation, targetThreadId = null)
     }
@@ -142,7 +142,7 @@ class DefaultTiebaWriteService(
                 throw ContentSubmissionException.Business(-1, "图片上传失败，请检查网络后重试。")
             }
         }.joinToString("|")
-        val tbs = sessions.strictlyRefreshedWebTbs(account)
+        val tbs = sessions.strictlyRefreshedPostingTbs(account)
         val timestamp = clock.now()
         val mutation = TiebaMutationHttpRequestFactory.webReply(
             account, tbs, request, imageInfo, requestBuilder, timestamp,

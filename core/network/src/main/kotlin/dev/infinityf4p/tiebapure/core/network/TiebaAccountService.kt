@@ -31,7 +31,7 @@ interface TiebaAccountReadService {
 
 interface TiebaSessionService {
     suspend fun refreshedClientTbs(account: Account, allowsStoredFallback: Boolean = true): String
-    suspend fun strictlyRefreshedWebTbs(account: Account): String
+    suspend fun strictlyRefreshedPostingTbs(account: Account): String
 }
 
 class DefaultTiebaAccountService(
@@ -172,9 +172,18 @@ class DefaultTiebaAccountService(
         throw if (clientFailure == TiebaMutationException.MissingTbs) webFailure else clientFailure
     }
 
-    override suspend fun strictlyRefreshedWebTbs(account: Account): String = TiebaAccountJsonMapper.webTbs(
-        transport.text(TiebaAuthRequestFactory.webTbs(account, requestBuilder, clock.now())),
-    )
+    override suspend fun strictlyRefreshedPostingTbs(account: Account): String {
+        // Posting needs a fresh result for this account. Never fall back to a
+        // stored value or retry the eventual submission if its outcome is unknown.
+        if (account.bduss.isBlank() || account.stoken.isBlank()) throw ContentSubmissionException.SessionExpired
+        val request = TiebaAuthRequestFactory.postingLogin(account, requestBuilder)
+        val login = TiebaAccountJsonMapper.clientLogin(transport.text(request))
+        TiebaResponseValidator.validate(login.code ?: 0, login.message)
+        if (!login.canSupplyIdentity || (login.uid.isNotEmpty() && login.uid != account.uid)) {
+            throw ContentSubmissionException.SessionExpired
+        }
+        return login.tbs.trim().ifEmpty { throw TiebaMutationException.MissingTbs }
+    }
 
     private fun validateCredentials(credentials: BaiduWebCredentials) {
         if (credentials.bduss.isBlank() || credentials.stoken.isBlank()) {

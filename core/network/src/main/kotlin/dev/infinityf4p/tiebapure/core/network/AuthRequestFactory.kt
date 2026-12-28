@@ -73,16 +73,16 @@ object TiebaAuthRequestFactory {
         headers = mapOf("Cookie" to TiebaHeaderPolicy.minimalCookieHeader(account), "User-Agent" to WEB_USER_AGENT),
     )
 
-    fun webTbs(account: Account, builder: TiebaRequestBuilder, timestamp: Long): Request = builder.getRequest(
-        TiebaEndpoint.WebTbs,
-        query = mapOf("t" to timestamp.toString()),
-        headers = mapOf(
-            "Accept" to "application/json, text/plain, */*",
-            "Accept-Language" to "zh-CN,zh;q=0.9",
-            "Cache-Control" to "no-cache",
-            "Cookie" to TiebaHeaderPolicy.minimalCookieHeader(account, includeBaiduId = false),
-            "Pragma" to "no-cache",
-            "User-Agent" to TIEBA_WEB_POSTING_USER_AGENT,
-        ),
-    )
+    // The former web preflight can redirect to cleartext HTTP. Use the same
+    // dedicated HTTPS session check as the iOS reader, before any final POST.
+    fun postingLogin(account: Account, builder: TiebaRequestBuilder): Request {
+        TiebaHeaderPolicy.requireSafeCookieValue("BDUSS", account.bduss)
+        val version = "22.5.1.0"
+        return builder.formRequest(
+            TiebaEndpoint.PostingLogin,
+            fields = mapOf("_client_version" to version, "bdusstoken" to account.bduss),
+            headers = mapOf("User-Agent" to "tieba/$version skin/default"),
+            signingSecret = TiebaFormSigner.DEFAULT_SECRET,
+        )
+    }
 }

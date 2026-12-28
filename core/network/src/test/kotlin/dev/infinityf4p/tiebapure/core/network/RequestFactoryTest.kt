@@ -198,24 +198,16 @@ class RequestFactoryTest {
     }
 
     @Test
-    fun strictWebTbsUsesTheSameIdentityAsTheFinalMutation() {
-        val account = testAccount()
-        val tbs = TiebaAuthRequestFactory.webTbs(account, testRequestBuilder(), 1234)
-        val mutation = TiebaMutationHttpRequestFactory.webNewThread(
-            account,
-            "tbs",
-            ContentSubmissionRequest(
-                ContentSubmissionTarget(ContentSubmissionKind.NewThread, 1, "测试"),
-                title = "title",
-                body = "body",
-            ),
-            testRequestBuilder(),
-            1234,
-        )
-
-        assertEquals(mutation.header("User-Agent"), tbs.header("User-Agent"))
-        assertEquals(mutation.header("Cookie"), tbs.header("Cookie"))
-        assertEquals("zh-CN,zh;q=0.9", tbs.header("Accept-Language"))
+    fun postingPreflightUsesHttpsAndKeepsCredentialsOutOfHeadersAndUrl() {
+        val request = TiebaAuthRequestFactory.postingLogin(testAccount(), testRequestBuilder())
+        assertEquals("https://tiebac.baidu.com/c/s/login", request.url.toString())
+        assertEquals("POST", request.method)
+        assertNull(request.header("Cookie"))
+        assertEquals("tieba/22.5.1.0 skin/default", request.header("User-Agent"))
+        val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+        assertTrue(body.contains("bdusstoken=bduss"))
+        assertTrue(body.contains("sign="))
+        assertFalse(body.contains("stoken=stoken"))
     }
 
     @Test

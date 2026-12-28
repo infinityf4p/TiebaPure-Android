@@ -54,11 +54,86 @@ class TiebaWriteServiceTest {
     }
 
     @Test
+    fun postingPreflightAndFinalFormsUseTheSameSessionExactlyOnce() = withServer { server, client ->
+        val api = service(client, DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder()))
+        val cases = listOf(
+            ContentSubmissionRequest(
+                ContentSubmissionTarget(ContentSubmissionKind.NewThread, 7, "测试"),
+                title = "title", body = "body",
+            ) to "/f/commit/thread/add",
+            ContentSubmissionRequest(
+                ContentSubmissionTarget(ContentSubmissionKind.ThreadReply, 7, "测试", threadId = 99),
+                body = "reply",
+            ) to "/mo/q/apubpost",
+        )
+        for ((request, path) in cases) {
+            server.enqueue(MockResponse.Builder().body(
+                """{"error_code":"0","user":{"id":42},"anti":{"tbs":"fresh-value"}}""",
+            ).build())
+            server.enqueue(MockResponse.Builder().body("""{"no":"0","data":{"tid":99,"pid":"123"}}""").build())
+            val receipt = runBlocking { api.submitContent(testAccount(), request) }
+            assertEquals(99L, receipt.threadId)
+            assertEquals(123uL, receipt.postId)
+            val login = server.takeRequest()
+            assertEquals("/c/s/login", login.url.encodedPath)
+            val submission = server.takeRequest()
+            assertEquals(path, submission.url.encodedPath)
+            assertEquals("POST", submission.method)
+            assertEquals("BDUSS=bduss; STOKEN=stoken", submission.headers["Cookie"])
+            assertTrue("tbs=fresh-value" in requireNotNull(submission.body).utf8().split('&'))
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun identityMismatchStopsBeforePosting() = withServer { server, client ->
+        val api = service(client, DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder()))
+        server.enqueue(MockResponse.Builder().body(
+            """{"error_code":"0","user":{"id":"77"},"anti":{"tbs":"not-mine"}}""",
+        ).build())
+        val request = ContentSubmissionRequest(
+            ContentSubmissionTarget(ContentSubmissionKind.ThreadReply, 7, "测试", threadId = 99),
+            body = "reply",
+        )
+        assertFailsWith<ContentSubmissionException.SessionExpired> {
+            runBlocking { api.submitContent(testAccount(), request) }
+        }
+        assertEquals(1, server.requestCount)
+        assertEquals("/c/s/login", server.takeRequest().url.encodedPath)
+    }
+
+    @Test
+    fun malformedOrConflictingSubmissionFieldsNeverConfirmAReply() {
+        val invalid = listOf(
+            """{"no":0,"tid":99,"data":{"tid":100}}""",
+            """{"no":0,"tid":"wrong","data":{"pid":3}}""",
+            """{"no":0,"tid":true,"data":{"tid":99}}""",
+            """{"no":0,"tid":99,"pid":"","data":{"pid":3}}""",
+            """{"no":0,"tid":99,"pid":3,"data":{"post_id":null}}""",
+            """{"no":0,"tid":99,"data":{"post_id":false}}""",
+            """{"no":0,"tid":99,"data":{"result":true}}""",
+            """{"no":0,"data":{"error_code":0.0}}""",
+            """{"no":0,"data":{"errno":null}}""",
+            """{"no":0,"data":[]}""",
+            """{"no":5,"result":1}""",
+            """{"no":0,"result":0}""",
+        )
+        invalid.forEachIndexed { index, payload ->
+            assertFailsWith<ContentSubmissionException.OutcomeUnknown>("case $index") {
+                TiebaAccountJsonMapper.submissionReceipt(payload, 99)
+            }
+        }
+        val minimal = TiebaAccountJsonMapper.submissionReceipt("""{"no":0}""", 99)
+        assertEquals(99L, minimal.threadId)
+        assertEquals(null, minimal.postId)
+    }
+
+    @Test
     fun verificationResponseStopsWithoutRetry() = withServer { server, client ->
         server.enqueue(MockResponse.Builder().body(
             """{"error_code":"0","result":"0","need_vcode":"1","vcode_md5":"abc","error_msg":"需要验证码"}""",
         ).build())
-        val service = service(client, FakeSessions(webTbs = "web-tbs"))
+        val service = service(client, FakeSessions(postingTbs = "web-tbs"))
         val request = ContentSubmissionRequest(
             target = ContentSubmissionTarget(
                 kind = ContentSubmissionKind.ThreadReply,
@@ -80,7 +155,7 @@ class TiebaWriteServiceTest {
     @Test
     fun malformedSuccessBecomesOutcomeUnknownWithoutRetry() = withServer { server, client ->
         server.enqueue(MockResponse.Builder().body("{}").build())
-        val service = service(client, FakeSessions(webTbs = "web-tbs"))
+        val service = service(client, FakeSessions(postingTbs = "web-tbs"))
         val request = ContentSubmissionRequest(
             target = ContentSubmissionTarget(ContentSubmissionKind.NewThread, 7, "测试"),
             title = "title",
@@ -187,9 +262,9 @@ class TiebaWriteServiceTest {
 
     private class FakeSessions(
         private val clientTbs: String = "client-tbs",
-        private val webTbs: String = "web-tbs",
+        private val postingTbs: String = "web-tbs",
     ) : TiebaSessionService {
         override suspend fun refreshedClientTbs(account: Account, allowsStoredFallback: Boolean) = clientTbs
-        override suspend fun strictlyRefreshedWebTbs(account: Account) = webTbs
+        override suspend fun strictlyRefreshedPostingTbs(account: Account) = postingTbs
     }
 }
