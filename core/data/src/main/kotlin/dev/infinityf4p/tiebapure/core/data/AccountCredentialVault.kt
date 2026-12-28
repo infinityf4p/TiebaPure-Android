@@ -35,7 +35,7 @@ class AccountCredentialVault internal constructor(
             val existingKey = keyStore().getKey(keyAlias, null) as? SecretKey ?: return AccountCredentialState()
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, existingKey, GCMParameterSpec(TAG_BITS, payload, 0, IV_BYTES))
-            AccountCredentialCodec.decode(cipher.doFinal(payload, IV_BYTES, payload.size - IV_BYTES))
+            AccountCredentialCodec.decode(cipher.processRecord(payload, IV_BYTES))
         } catch (_: Exception) {
             // Preserve unreadable data for a later retry, including malformed
             // preferences from a previous installation.
@@ -51,7 +51,7 @@ class AccountCredentialVault internal constructor(
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val encrypted = cipher.doFinal(AccountCredentialCodec.encode(state))
+        val encrypted = cipher.processRecord(AccountCredentialCodec.encode(state))
         val payload = cipher.iv + encrypted
         val encoded = payload.toHexString()
         check(cipher.iv.size == IV_BYTES && encoded.length <= MAX_HEX_LENGTH)
@@ -63,6 +63,23 @@ class AccountCredentialVault internal constructor(
         check(preferences.edit().remove(PAYLOAD_KEY).commit())
         val store = keyStore()
         if (store.containsAlias(keyAlias)) store.deleteEntry(keyAlias)
+    }
+
+    // Older Android Keystore providers can fail to round-trip a large two-account
+    // record in one call. Stream one authenticated message, keeping its wire
+    // format and withholding the entire result until doFinal succeeds.
+    private fun Cipher.processRecord(input: ByteArray, start: Int = 0): ByteArray {
+        val length = input.size - start
+        if (length <= CHUNK_BYTES) return doFinal(input, start, length)
+
+        val output = ByteArrayOutputStream(length + TAG_BITS / 8)
+        var offset = start
+        while (input.size - offset > CHUNK_BYTES) {
+            update(input, offset, CHUNK_BYTES)?.let(output::write)
+            offset += CHUNK_BYTES
+        }
+        output.write(doFinal(input, offset, input.size - offset))
+        return output.toByteArray()
     }
 
     private fun key(): SecretKey {
@@ -88,6 +105,7 @@ class AccountCredentialVault internal constructor(
         const val KEY_ALIAS = "dev.infinityf4p.tiebapure.account.v1"
         const val PAYLOAD_KEY = "payload"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val CHUNK_BYTES = 16 * 1_024
         const val IV_BYTES = 12
         const val TAG_BITS = 128
         const val MIN_HEX_LENGTH = (IV_BYTES + TAG_BITS / 8) * 2

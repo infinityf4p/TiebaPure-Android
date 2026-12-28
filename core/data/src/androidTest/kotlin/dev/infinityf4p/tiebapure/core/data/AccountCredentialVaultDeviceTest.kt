@@ -23,7 +23,8 @@ class AccountCredentialVaultDeviceTest {
             test(vault, preferences)
         } finally {
             vault.clear()
-            context.deleteSharedPreferences(testId)
+            check(preferences.edit().clear().commit())
+            if (android.os.Build.VERSION.SDK_INT >= 24) context.deleteSharedPreferences(testId)
         }
     }
 
@@ -43,6 +44,20 @@ class AccountCredentialVaultDeviceTest {
         vault.clear()
         assertTrue(preferences.all.isEmpty())
         assertEquals(AccountCredentialState(), vault.load())
+    }
+
+    @Test
+    fun replacingLargeAccountsWithSmallOnesPreservesTheSelectedAccount() = withVault { vault, _ ->
+        val primary = account("first", "sample")
+        val base = AccountCredentialState().addOrReplace(primary)
+        for (length in listOf(1_000, 2_400, 4_096)) {
+            val other = account("second", "中".repeat(length))
+            val both = AccountCredentialState(listOf(primary, other), other.id)
+            vault.save(both)
+            assertEquals(both, vault.load())
+            vault.save(base)
+            assertEquals(base, vault.load())
+        }
     }
 
     @Test
