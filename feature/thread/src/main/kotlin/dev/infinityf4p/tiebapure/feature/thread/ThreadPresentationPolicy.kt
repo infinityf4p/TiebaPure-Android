@@ -39,8 +39,6 @@ internal const val SUBPOST_OPEN_ALL_TOUCH_HEIGHT_DP = 48
 internal const val SUBPOST_OPEN_ALL_VISUAL_HEIGHT_DP = 30
 
 internal fun normalizedThreadForumRoute(forum: Forum): Forum? {
-    val routeName = forum.name.trim().ifEmpty {
-        forum.displayName.trim().removeSuffix("吧").trim()
-    }
+    val routeName = forum.routeName
     return routeName.takeIf(String::isNotEmpty)?.let { forum.copy(name = it) }
 }

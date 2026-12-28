@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "dev.infinityf4p.tiebapure.core.media"
     compileSdk = 36
+    testOptions.targetSdk = compileSdk
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
@@ -30,13 +31,14 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
-    implementation("androidx.compose.foundation:foundation")
+    implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
     implementation(platform(libs.okhttp.bom))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.androidx.media3.exoplayer)
-    implementation("androidx.media3:media3-ui:1.10.1")
+    implementation(libs.androidx.media3.ui.view)
     implementation(libs.androidx.media3.ui.compose)
     implementation(libs.androidx.media3.session)
     implementation(libs.coil.compose)

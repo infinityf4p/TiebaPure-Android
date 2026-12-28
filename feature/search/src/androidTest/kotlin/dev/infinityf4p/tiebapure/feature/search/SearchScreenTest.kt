@@ -3,7 +3,7 @@ package dev.infinityf4p.tiebapure.feature.search
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -24,6 +24,19 @@ import org.junit.Test
 
 class SearchScreenTest {
     @get:Rule val composeRule = createComposeRule()
+
+    @Test
+    fun unreadableHistoryDoesNotShowAnEmptySuccessMessage() {
+        composeRule.setContent {
+            TiebaPureTheme {
+                SearchScreen(
+                    SearchUiState(historyError = "无法读取搜索历史"), SearchCallbacks(), {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("无法读取搜索历史").assertIsDisplayed()
+        composeRule.onNodeWithText("暂无搜索历史").assertDoesNotExist()
+    }
 
     @Test
     fun emptyQueryShowsHistory() {

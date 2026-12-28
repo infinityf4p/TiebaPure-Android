@@ -6,6 +6,7 @@ import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -132,13 +133,77 @@ class SearchViewModelTest {
         assertEquals(1, repository.calls.size)
     }
 
+    @Test
+    fun delayedHistoryCannotRepeatSearchOrOverwriteTheNewKeyword() {
+        val history = CompletableDeferred<List<String>>()
+        val repository = ControllableSearchRepository().apply { readHistory = { history.await() } }
+        withViewModel(repository = repository) { model, _ ->
+            model.selectHistory("新词")
+            repository.calls.single().result.complete(page(1))
+
+            history.complete(listOf("旧词"))
+            assertEquals(1, repository.calls.size)
+            assertEquals(listOf("新词", "旧词"), model.uiState.value.history)
+            assertEquals(listOf(1L), model.uiState.value.items.threadIds())
+        }
+    }
+
+    @Test
+    fun clearRunsAfterPendingHistoryWrites() {
+        val save = CompletableDeferred<Unit>()
+        val stored = mutableListOf<String>()
+        val repository = ControllableSearchRepository().apply {
+            record = {
+                save.await()
+                stored.add(it)
+            }
+            clear = { stored.clear() }
+        }
+        withViewModel(repository = repository) { model, _ ->
+            model.selectHistory("临时词")
+            model.clearHistory()
+            save.complete(Unit)
+            assertTrue(stored.isEmpty())
+            assertTrue(model.uiState.value.history.isEmpty())
+        }
+    }
+
+    @Test
+    fun storageFailureDoesNotCrashOrPretendToDeleteHistory() {
+        val failures = mutableListOf<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, e -> failures.add(e) })
+        try {
+            val repository = ControllableSearchRepository().apply {
+                readHistory = { listOf("仍在") }
+                record = { throw IOException("private value") }
+                remove = { throw IOException("private value") }
+                clear = { throw IOException("private value") }
+            }
+            val model = SearchViewModel(repository, scope)
+            model.selectHistory("正常搜索")
+            repository.calls.single().result.complete(page(2))
+            model.removeHistory("仍在")
+            model.clearHistory()
+            assertEquals(0, failures.size)
+            assertEquals("清空搜索历史失败，请重试", model.uiState.value.historyError)
+            assertEquals(listOf("仍在"), model.uiState.value.history)
+            repository.clear = {}
+            model.clearHistory()
+            assertEquals(null, model.uiState.value.historyError)
+            assertTrue(model.uiState.value.history.isEmpty())
+            assertEquals(listOf(2L), model.uiState.value.items.threadIds())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun withViewModel(
         searchScope: SearchScope = SearchScope.Global,
+        repository: ControllableSearchRepository = ControllableSearchRepository(),
         block: (SearchViewModel, ControllableSearchRepository) -> Unit,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
-            val repository = ControllableSearchRepository()
             block(SearchViewModel(repository, scope, searchScope), repository)
         } finally {
             scope.cancel()
@@ -179,10 +244,15 @@ private class ControllableSearchRepository : SearchRepository {
         }
     }
 
-    override suspend fun history(): List<String> = emptyList()
-    override suspend fun recordHistory(keyword: String) = Unit
-    override suspend fun removeHistory(keyword: String) = Unit
-    override suspend fun clearHistory() = Unit
+    var readHistory: suspend () -> List<String> = { emptyList() }
+    var record: suspend (String) -> Unit = {}
+    var remove: suspend (String) -> Unit = {}
+    var clear: suspend () -> Unit = {}
+
+    override suspend fun history(): List<String> = readHistory()
+    override suspend fun recordHistory(keyword: String) = record(keyword)
+    override suspend fun removeHistory(keyword: String) = remove(keyword)
+    override suspend fun clearHistory() = clear()
 }
 
 private fun page(

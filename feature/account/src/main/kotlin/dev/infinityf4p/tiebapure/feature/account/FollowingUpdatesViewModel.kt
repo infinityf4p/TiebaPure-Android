@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Account
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import kotlinx.coroutines.CancellationException
@@ -140,8 +141,7 @@ class FollowingUpdatesViewModel internal constructor(
 internal fun mergeFollowingUpdateThreads(
     existing: List<ThreadSummary>,
     incoming: List<ThreadSummary>,
-): List<ThreadSummary> = (existing + incoming)
-    .distinctBy(ThreadSummary::id)
+): List<ThreadSummary> = existing.mergePageBy(incoming, ThreadSummary::id)
     .sortedWith(
         compareByDescending<ThreadSummary> { it.createdAtEpochSeconds ?: Long.MIN_VALUE }
             .thenByDescending(ThreadSummary::id),

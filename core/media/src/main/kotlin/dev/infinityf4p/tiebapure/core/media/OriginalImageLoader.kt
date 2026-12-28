@@ -3,18 +3,26 @@ package dev.infinityf4p.tiebapure.core.media
 import android.content.Context
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
+private val imageClient by lazy { OkHttpClient() }
+
 class OriginalImageLoader internal constructor(
-    context: Context,
+    private val cacheDirectory: File,
     client: OkHttpClient,
 ) {
-    constructor(context: Context) : this(context, OkHttpClient())
+    private class PendingImage {
+        val mutex = Mutex()
+        var users = 0
+    }
 
-    private val cacheDirectory = File(context.cacheDir, "trusted-images")
+    private val pending = mutableMapOf<String, PendingImage>()
     private val downloader = SecureMediaDownloader(
         directory = cacheDirectory,
         suppliedClient = client,
@@ -22,49 +30,59 @@ class OriginalImageLoader internal constructor(
         kind = RemoteMediaKind.Image,
     )
 
-    init {
-        removeStaleTemporaryFiles(cacheDirectory)
-    }
-
     suspend fun load(
         url: String,
         onProgress: (Float) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         OfflineMediaPolicy.resolve(url)?.let { local ->
-            require(MediaFileSignatures.isSupportedImage(local)) { "Unsupported local image" }
+            require(OfflineMediaPolicy.isSupported(local, OfflineMediaKind.Image)) { "Unsupported local image" }
             onProgress(1f)
             return@withContext local
         }
         require(MediaUrlPolicy.isAllowed(url)) { "Unsupported media URL" }
-        val destination = File(cacheDirectory, url.sha256())
+        // A thumbnail, the viewer and an offline save can request the same
+        // source together. Recheck the cache after the current owner finishes.
+        // Cancellation releases this caller only. A waiter can take over.
+        val key = url.sha256()
+        val request = synchronized(pending) {
+            pending.getOrPut(key, ::PendingImage).also { it.users++ }
+        }
+        try {
+            request.mutex.withLock { loadRemote(url, File(cacheDirectory, key), onProgress) }
+        } finally {
+            synchronized(pending) {
+                if (--request.users == 0) pending.remove(key)
+            }
+        }
+    }
+
+    private suspend fun loadRemote(url: String, destination: File, onProgress: (Float) -> Unit): File {
         if (destination.isFile &&
             destination.length() in 1..MAXIMUM_IMAGE_BYTES &&
             MediaFileSignatures.isSupportedImage(destination)
         ) {
             destination.setLastModified(System.currentTimeMillis())
             onProgress(1f)
-            return@withContext destination
+            return destination
         }
         destination.delete()
 
         val downloaded = downloader.download(url, onProgress)
-        try {
-            val committed = downloaded.lease.moveTo(destination)
-            pruneMediaCache(
-                directory = cacheDirectory,
-                maximumBytes = MAXIMUM_IMAGE_CACHE_BYTES,
-                preserving = committed,
-            )
-            committed
-        } catch (error: Throwable) {
-            downloaded.lease.release()
-            throw error
-        }
+        val committed = downloaded.lease.use { it.moveTo(destination) }
+        pruneMediaCache(cacheDirectory, MAXIMUM_IMAGE_CACHE_BYTES, committed)
+        return committed
     }
 
-    private companion object {
-        const val MAXIMUM_IMAGE_BYTES = 96L * 1_024 * 1_024
-        const val MAXIMUM_IMAGE_CACHE_BYTES = 256L * 1_024 * 1_024
+    companion object {
+        private const val MAXIMUM_IMAGE_BYTES = 96L * 1_024 * 1_024
+        private const val MAXIMUM_IMAGE_CACHE_BYTES = 256L * 1_024 * 1_024
+
+        @Volatile private var instance: OriginalImageLoader? = null
+
+        fun shared(context: Context): OriginalImageLoader = instance ?: synchronized(this) {
+            instance ?: OriginalImageLoader(File(context.applicationContext.cacheDir, "trusted-images"), imageClient)
+                .also { instance = it }
+        }
     }
 }
 
@@ -78,6 +96,8 @@ class DownloadedImageLease internal constructor(
     val byteCount: Long,
     private val lease: TemporaryMediaFileLease,
 ) : AutoCloseable {
+    val fileExtension: String get() = MediaFileSignatures.imageExtension(mimeType)
+
     fun release() = lease.release()
 
     override fun close() = release()
@@ -88,7 +108,7 @@ class SecureImageDownloadClient internal constructor(
     context: Context,
     client: OkHttpClient,
 ) {
-    constructor(context: Context) : this(context, OkHttpClient())
+    constructor(context: Context) : this(context, imageClient)
 
     private val directory = File(context.cacheDir, "image-exports")
     private val downloader = SecureMediaDownloader(
@@ -98,27 +118,41 @@ class SecureImageDownloadClient internal constructor(
         kind = RemoteMediaKind.Image,
     )
 
-    init {
-        removeStaleTemporaryFiles(directory)
-    }
-
     suspend fun download(
         url: String,
         onProgress: (Float) -> Unit = {},
     ): DownloadedImageLease {
-        OfflineMediaPolicy.resolve(url)?.let { local ->
-            val mimeType = MediaFileSignatures.imageMimeTypes.firstOrNull {
-                MediaFileSignatures.matches(local, it, RemoteMediaKind.Image)
-            } ?: throw IllegalArgumentException("Unsupported local image")
-            val temporary = File.createTempFile("TiebaPure-", ".image", directory.apply { mkdirs() })
-            local.copyTo(temporary, overwrite = true)
-            onProgress(1f)
-            return DownloadedImageLease(
-                file = temporary,
-                mimeType = mimeType,
-                byteCount = temporary.length(),
-                lease = TemporaryMediaFileLease(temporary),
-            )
+        if (OfflineMediaPolicy.isFileUrl(url)) {
+            val temporary = downloader.createTemporaryFile()
+            val lease = TemporaryMediaFileLease(temporary)
+            try {
+                val exported = withContext(Dispatchers.IO) {
+                    val local = requireNotNull(OfflineMediaPolicy.resolve(url)) { "Unsupported local image" }
+                    require(local.length() in 1..MAXIMUM_IMAGE_BYTES) { "Invalid local image size" }
+                    val bytes = local.inputStream().use { input ->
+                        temporary.outputStream().use { output ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var copied = 0L
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                copied += count
+                                require(copied <= MAXIMUM_IMAGE_BYTES) { "Local image too large" }
+                                output.write(buffer, 0, count)
+                            }
+                            copied
+                        }
+                    }
+                    val mime = requireNotNull(MediaFileSignatures.imageMimeType(temporary)) { "Unsupported local image" }
+                    DownloadedImageLease(temporary, mime, bytes, lease)
+                }
+                onProgress(1f)
+                return exported
+            } catch (error: Throwable) {
+                lease.release()
+                throw error
+            }
         }
         val downloaded = downloader.download(url, onProgress)
         return DownloadedImageLease(
@@ -134,25 +168,16 @@ class SecureImageDownloadClient internal constructor(
     }
 }
 
-private fun pruneMediaCache(directory: File, maximumBytes: Long, preserving: File) {
-    val cached = directory.listFiles()
-        .orEmpty()
-        .filter { it.isFile && it != preserving && !it.name.startsWith("TiebaPure-") }
-        .sortedBy(File::lastModified)
-    var totalBytes = directory.listFiles().orEmpty().filter(File::isFile).sumOf(File::length)
-    for (candidate in cached) {
-        if (totalBytes <= maximumBytes) break
+internal fun pruneMediaCache(directory: File, maximumBytes: Long, preserving: File) {
+    val cached = directory.listFiles().orEmpty().filter { !it.name.startsWith("TiebaPure-") && it.isFile }
+    var totalBytes = cached.sumOf(File::length)
+    if (totalBytes <= maximumBytes) return
+    for (candidate in cached.sortedBy(File::lastModified)) {
+        if (candidate == preserving) continue
         val size = candidate.length()
         if (candidate.delete()) totalBytes -= size
+        if (totalBytes <= maximumBytes) return
     }
-}
-
-private fun removeStaleTemporaryFiles(directory: File) {
-    if (!directory.isDirectory && !directory.mkdirs()) return
-    val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
-    directory.listFiles().orEmpty()
-        .filter { it.isFile && it.name.startsWith("TiebaPure-") && it.lastModified() < cutoff }
-        .forEach(File::delete)
 }
 
 private fun String.sha256(): String = MessageDigest.getInstance("SHA-256")

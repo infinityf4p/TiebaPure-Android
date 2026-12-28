@@ -7,17 +7,9 @@ import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
 import dev.infinityf4p.tiebapure.feature.search.SearchItem
 import dev.infinityf4p.tiebapure.feature.thread.ThreadInitialDestination
-import java.security.MessageDigest
 
-internal fun sessionViewModelKey(account: Account?): String {
-    if (account == null) return "guest"
-    val material = listOf(account.uid, account.bduss, account.stoken, account.baiduId.orEmpty())
-        .joinToString(separator = "") { "${it.length}:$it" }
-    return MessageDigest.getInstance("SHA-256")
-        .digest(material.toByteArray(Charsets.UTF_8))
-        .take(16)
-        .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-}
+internal fun sessionViewModelKey(account: Account?): String =
+    account?.sessionIdentity()?.cacheKey()?.take(32) ?: "guest"
 
 internal fun buildThreadRoute(
     threadId: Long,
@@ -26,18 +18,14 @@ internal fun buildThreadRoute(
 ): String = "thread/$threadId?postId=${postId?.takeIf { it > 0uL } ?: 0uL}" +
     "&initialDestination=${if (initialDestination == ThreadInitialDestination.Replies) "replies" else ""}"
 
-internal fun buildUserRoute(user: UserSummary, encode: (String) -> String): String {
-    val routeName = user.resolvedDisplayName.trim().ifEmpty {
-        if (user.id > 0L) "用户${user.id}" else "未知用户"
-    }
-    return "user/${user.id}/${encode(routeName)}"
-}
+internal val UserSummary.navigationName: String
+    get() = resolvedDisplayName.trim().ifEmpty { if (id > 0L) "用户$id" else "未知用户" }
+
+internal fun buildUserRoute(user: UserSummary, encode: (String) -> String): String =
+    "user/${user.id}/${encode(user.navigationName)}"
 
 internal fun buildForumRoute(forum: Forum, encode: (String) -> String): String? {
-    val routeName = forum.name.removeSuffix("吧").trim()
-        .ifEmpty { forum.displayName.removeSuffix("吧").trim() }
-        .takeIf(String::isNotEmpty)
-        ?: return null
+    val routeName = forum.routeName.takeIf(String::isNotEmpty) ?: return null
     return "forum/${encode(routeName)}"
 }
 

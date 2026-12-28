@@ -3,6 +3,8 @@ package dev.infinityf4p.tiebapure
 import dev.infinityf4p.tiebapure.core.data.AccountCredentialState
 import dev.infinityf4p.tiebapure.core.model.Account
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,8 +14,8 @@ import kotlinx.coroutines.withContext
 
 internal class AppAccountSessionController(
     initialState: AccountCredentialState,
-    private val saveState: (AccountCredentialState) -> Unit,
-    private val clearState: () -> Unit,
+    private val saveState: suspend (AccountCredentialState) -> Unit,
+    private val clearState: suspend () -> Unit,
     private val activateSession: suspend (Account) -> Unit,
     private val invalidateAndDrain: suspend (Account) -> Unit,
 ) {
@@ -47,29 +49,36 @@ internal class AppAccountSessionController(
     }
 
     private suspend fun transitionTo(nextState: AccountCredentialState): Boolean {
+        currentCoroutineContext().ensureActive()
         if (nextState == state) return false
         val previousAccount = state.activeAccount
         val nextAccount = nextState.activeAccount
         val sessionChanged = previousAccount?.sessionIdentity() != nextAccount?.sessionIdentity()
         if (!sessionChanged) {
-            persist(nextState)
-            publish(nextState)
+            persistAndPublish(nextState)
             return false
         }
 
         var previousInvalidated = false
         var nextActivated = false
         try {
+            // Invalidation closes admission before it waits for writers. Do
+            // not leave the selected account disabled if this caller goes away.
             previousAccount?.let {
-                invalidateAndDrain(it)
-                previousInvalidated = true
+                withContext(NonCancellable) {
+                    invalidateAndDrain(it)
+                    previousInvalidated = true
+                }
+                currentCoroutineContext().ensureActive()
             }
             nextAccount?.let {
-                activateSession(it)
-                nextActivated = true
+                withContext(NonCancellable) {
+                    activateSession(it)
+                    nextActivated = true
+                }
+                currentCoroutineContext().ensureActive()
             }
-            persist(nextState)
-            publish(nextState)
+            persistAndPublish(nextState)
             return true
         } catch (error: Throwable) {
             withContext(NonCancellable) {
@@ -88,11 +97,10 @@ internal class AppAccountSessionController(
         }
     }
 
-    private fun persist(nextState: AccountCredentialState) {
+    // Once the disk write has begun, publish its result even if the UI
+    // disappears while waiting for the keystore or SharedPreferences.
+    private suspend fun persistAndPublish(nextState: AccountCredentialState) = withContext(NonCancellable) {
         if (nextState.accounts.isEmpty()) clearState() else saveState(nextState)
-    }
-
-    private fun publish(nextState: AccountCredentialState) {
         state = nextState
         mutableAccounts.value = nextState.accounts
         mutableAccount.value = nextState.activeAccount

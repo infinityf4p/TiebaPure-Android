@@ -6,11 +6,23 @@ data class BaiduLoginCookies(
     val bduss: String,
     val stoken: String,
     val baiduId: String?,
-)
+) {
+    override fun toString() = "BaiduLoginCookies(redacted)"
+}
+
+enum class LoginMethod(val title: String, val url: String) {
+    Account("账号登录", LoginBoundary.loginUrl),
+    QrCode("扫码登录", LoginBoundary.qrLoginUrl),
+}
+
+// Each switch, refresh or retry gets a new identity, even for the same method.
+class LoginAttempt(val method: LoginMethod = LoginMethod.Account)
 
 object LoginBoundary {
     const val completionUrl = "https://tieba.baidu.com/index/tbwise/mine"
-    const val loginUrl = "https://wappass.baidu.com/passport?login&u=https://tieba.baidu.com/index/tbwise/mine"
+    const val loginUrl = "https://wappass.baidu.com/passport?login&u=$completionUrl"
+    const val qrLoginUrl = "https://passport.baidu.com/v2/?login&tpl=tb&u=" +
+        "https%3A%2F%2Ftieba.baidu.com%2Findex%2Ftbwise%2Fmine"
 
     private val blockedSchemes = setOf(
         "tbclient", "bdtb", "baidutieba", "tieba", "baiduboxapp", "market", "intent",

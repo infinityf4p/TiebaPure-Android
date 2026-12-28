@@ -16,11 +16,14 @@ class TiebaProtoRequestFactory(
     private val requestBuilder: TiebaRequestBuilder,
     private val clock: EpochMillisecondsClock = EpochMillisecondsClock.System,
 ) {
-    fun common(account: Account?): CommonRequest = CommonRequest.newBuilder()
+    fun common(
+        account: Account?,
+        version: TiebaClientVersion = TiebaClientVersion.V12,
+    ): CommonRequest = CommonRequest.newBuilder()
         .setBDUSS(account?.bduss.orEmpty())
         .setClientId(requestBuilder.device.clientId)
         .setClientType(2)
-        .setClientVersion(TiebaClientVersion.V12.value)
+        .setClientVersion(version.value)
         .setOsVersion(requestBuilder.device.osVersion)
         .setTimestamp(clock.now())
         .setBrand(requestBuilder.device.brand)
@@ -38,7 +41,7 @@ class TiebaProtoRequestFactory(
         .setScrW(requestBuilder.device.screenWidthPixels)
         .setScrH(requestBuilder.device.screenHeightPixels)
         .setStoken(account?.stoken.orEmpty())
-        .setUserAgent("tieba/${TiebaClientVersion.V12.value}")
+        .setUserAgent("tieba/${version.value}")
         .build()
 
     fun personalized(account: Account?, page: Int, loadType: Int): Personalized.PersonalizedRequest {
@@ -108,7 +111,7 @@ class TiebaProtoRequestFactory(
     ): PbPageRequestOuterClass.PbPageRequest {
         if (threadId <= 0) throw TiebaMutationException.InvalidThreadId
         val data = PbPageRequestOuterClass.PbPageRequestData.newBuilder()
-            .setCommon(common(account))
+            .setCommon(common(account, TiebaClientVersion.ThreadRead))
             .setKz(threadId)
             .setPn(TiebaRequestValuePolicy.page(page))
             .setR(sort.protocolValue)
@@ -146,7 +149,7 @@ class TiebaProtoRequestFactory(
         if (forumId <= 0) throw TiebaMutationException.InvalidForumId
         if (postId == 0uL) throw TiebaMutationException.InvalidPostId
         val data = PbFloorRequestOuterClass.PbFloorRequestData.newBuilder()
-            .setCommon(common(account))
+            .setCommon(common(account, TiebaClientVersion.ThreadRead))
             .setForumId(forumId)
             .setKz(threadId)
             .setPid(TiebaRequestValuePolicy.signedIdentifier(postId))

@@ -8,10 +8,44 @@ import kotlin.test.assertTrue
 
 class ModelPolicyTest {
     @Test
+    fun profileNormalizationDoesNotInventASexOrModifyTheEnteredText() {
+        val form = UserProfileEditRequest("  读者 ", " ab ", UserProfileSex.Unspecified)
+        assertEquals("读者", form.normalizedNickname)
+        assertEquals("  读者 ", form.nickname)
+        assertEquals(" ab ", form.introduction)
+        assertNull(form.sex.mutationProtocolValue)
+        assertEquals(1, UserProfileSex.Male.mutationProtocolValue)
+        assertEquals(2, UserProfileSex.Female.mutationProtocolValue)
+    }
+
+    @Test
+    fun onlyExplicitUnconfirmedWritesRequireCheckingTheirOutcome() {
+        val uncertain = object : IllegalStateException("内部错误"), MutationOutcomeUnknown {
+            override val outcomeUnknownMessage = "请核对提交结果"
+        }
+        assertEquals("请核对提交结果", uncertain.mutationOutcomeUnknownMessageOrNull())
+        assertNull(IllegalArgumentException("无效输入").mutationOutcomeUnknownMessageOrNull())
+    }
+
+    @Test
     fun accountCookieContainsOnlyValidatedCookieNames() {
         val account = Account("1", "raw", "Display", "p", "bd", "st", "ba", "tbs")
 
         assertEquals("BDUSS=bd; STOKEN=st; BAIDUID=ba", account.minimalCookieHeader())
+    }
+
+    @Test
+    fun sessionKeysTrackCookiesAndAccountDescriptionsDoNotPrintCredentials() {
+        val account = Account("1", "raw", "Display", "p", "bd-secret", "st-secret", "ba-secret", "tbs-secret")
+        val cookies = BaiduWebCredentials(account.bduss, account.stoken, account.baiduId)
+        val key = account.sessionIdentity().cacheKey()
+        assertEquals(key, account.copy(name = "updated", tbs = "new").sessionIdentity().cacheKey())
+        assertFalse(key == account.copy(baiduId = "different").sessionIdentity().cacheKey())
+        assertFalse(account.copy(baiduId = null).sessionIdentity().cacheKey() ==
+            account.copy(baiduId = "").sessionIdentity().cacheKey())
+        for (value in listOf(account, cookies, account.sessionIdentity())) {
+            assertFalse(value.toString().contains("secret"))
+        }
     }
 
     @Test

@@ -2,6 +2,8 @@ package dev.infinityf4p.tiebapure.feature.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.DuplicatePolicy
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Forum
 import dev.infinityf4p.tiebapure.core.model.SearchForumResult
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
@@ -14,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface SearchScope {
     data object Global : SearchScope
@@ -83,6 +87,7 @@ data class SearchUiState(
     val input: String = "",
     val submittedKeyword: String = "",
     val history: List<String> = emptyList(),
+    val historyError: String? = null,
     val filter: SearchFilter = scope.availableFilters.first(),
     val sort: SearchSort = SearchSort.Latest,
     val items: List<SearchItem> = emptyList(),
@@ -142,11 +147,26 @@ class SearchViewModel private constructor(
     private var requestJob: Job? = null
     private var failedLoadOperation: SearchLoadOperation? = null
 
+    private val historyMutex = Mutex()
+
     init {
+        updateHistory("无法读取搜索历史") { repository.history() }
+        if (initialKeyword.isNotBlank()) refresh(initial = true)
+    }
+
+    // Keep disk operations in tap order. A slow history read must never restart a search.
+    private fun updateHistory(failure: String, change: suspend (List<String>) -> List<String>) {
         modelScope.launch {
-            runCatching { repository.history() }
-                .onSuccess { values -> _uiState.update { it.copy(history = normalizeHistory(values)) } }
-            if (_uiState.value.submittedKeyword.isNotBlank()) refresh(initial = true)
+            historyMutex.withLock {
+                try {
+                    val history = normalizeHistory(change(_uiState.value.history))
+                    _uiState.update { it.copy(history = history, historyError = null) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    _uiState.update { it.copy(historyError = failure) }
+                }
+            }
         }
     }
 
@@ -169,10 +189,12 @@ class SearchViewModel private constructor(
                 nextPage = 1,
                 hasMore = true,
                 errorMessage = null,
-                history = normalizeHistory(listOf(keyword) + it.history),
             )
         }
-        modelScope.launch { repository.recordHistory(keyword) }
+        updateHistory("未能保存本次搜索") { history ->
+            repository.recordHistory(keyword)
+            listOf(keyword) + history
+        }
         refresh(initial = true)
     }
 
@@ -199,13 +221,17 @@ class SearchViewModel private constructor(
     }
 
     fun removeHistory(keyword: String) {
-        _uiState.update { it.copy(history = it.history.filterNot { value -> value == keyword }) }
-        modelScope.launch { repository.removeHistory(keyword) }
+        updateHistory("删除搜索记录失败，请重试") { history ->
+            repository.removeHistory(keyword)
+            history.filterNot { it == keyword }
+        }
     }
 
     fun clearHistory() {
-        _uiState.update { it.copy(history = emptyList()) }
-        modelScope.launch { repository.clearHistory() }
+        updateHistory("清空搜索历史失败，请重试") {
+            repository.clearHistory()
+            emptyList()
+        }
     }
 
     fun selectFilter(value: SearchFilter) {
@@ -330,12 +356,8 @@ class SearchViewModel private constructor(
 internal fun normalizeHistory(values: List<String>): List<String> =
     values.map(String::trim).filter(String::isNotEmpty).distinct().take(20)
 
-internal fun mergeSearchItems(existing: List<SearchItem>, incoming: List<SearchItem>): List<SearchItem> {
-    val values = LinkedHashMap<String, SearchItem>(existing.size + incoming.size)
-    existing.forEach { values[it.stableId] = it }
-    incoming.forEach { values[it.stableId] = it }
-    return values.values.toList()
-}
+internal fun mergeSearchItems(existing: List<SearchItem>, incoming: List<SearchItem>): List<SearchItem> =
+    existing.mergePageBy(incoming, SearchItem::stableId, DuplicatePolicy.Update)
 
 data class SearchCallbacks(
     val onBack: () -> Unit = {},

@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -108,25 +109,26 @@ private data class GallerySelection(val images: List<ImageContent>, val index: I
 @Composable
 fun ThreadRoute(
     threadId: Long,
-    initialPostId: ULong? = null,
-    initialDestination: ThreadInitialDestination? = null,
-    viewModelSessionKey: String = "guest",
     repository: ThreadRepository,
     onBack: () -> Unit,
     onReply: (ThreadReplyTarget) -> Unit,
     onUserClick: (Long) -> Unit,
     onLinkClick: (String) -> Unit,
     onShare: (String) -> Unit,
+    onDownloadImage: (ImageContent) -> Unit,
+    modifier: Modifier = Modifier,
+    initialPostId: ULong? = null,
+    initialDestination: ThreadInitialDestination? = null,
+    viewModelSessionKey: String = "guest",
+    onOpenReplySettings: (() -> Unit)? = null,
     onSave: ((ThreadPage, List<Post>) -> Unit)? = null,
     isSaving: Boolean = false,
     isSaved: Boolean = false,
-    onDownloadImage: (ImageContent) -> Unit,
     onSaveImage: ImageSaveAction? = null,
     readingPreferences: ReadingPreferences = ReadingPreferences(),
     capabilities: ThreadCapabilities = ThreadCapabilities(),
     onCollectionChanged: (Boolean) -> Unit = {},
     onForumClick: ((Forum) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val viewModel: ThreadViewModel = viewModel(
         key = "thread-$threadId-${initialPostId ?: 0uL}-${initialDestination?.name ?: "default"}-$viewModelSessionKey",
@@ -172,6 +174,7 @@ fun ThreadRoute(
             onUserClick = onUserClick,
             onLinkClick = onLinkClick,
             onShare = { onShare(buildThreadShareUrl(threadId)) },
+            onOpenReplySettings = onOpenReplySettings,
             onSave = state.page?.let { page ->
                 onSave?.let { save -> { save(page, state.posts) } }
             },
@@ -199,10 +202,7 @@ fun ThreadRoute(
 @Composable
 fun ThreadScreen(
     state: ThreadUiState,
-    initialDestination: ThreadInitialDestination? = null,
-    capabilities: ThreadCapabilities = ThreadCapabilities(),
     onBack: () -> Unit,
-    onForumClick: ((Forum) -> Unit)? = null,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
@@ -212,9 +212,6 @@ fun ThreadScreen(
     onUserClick: (Long) -> Unit,
     onLinkClick: (String) -> Unit,
     onShare: () -> Unit,
-    onSave: (() -> Unit)? = null,
-    isSaving: Boolean = false,
-    isSaved: Boolean = false,
     onOpenSubposts: (Post) -> Unit,
     onCloseSubposts: () -> Unit,
     onLoadMoreSubposts: () -> Unit,
@@ -227,12 +224,20 @@ fun ThreadScreen(
     onReadingPositionRestored: () -> Unit,
     onActionErrorShown: () -> Unit,
     onDownloadImage: (ImageContent) -> Unit,
-    onSaveImage: ImageSaveAction? = null,
     modifier: Modifier = Modifier,
+    initialDestination: ThreadInitialDestination? = null,
+    capabilities: ThreadCapabilities = ThreadCapabilities(),
+    onForumClick: ((Forum) -> Unit)? = null,
+    onOpenReplySettings: (() -> Unit)? = null,
+    onSave: (() -> Unit)? = null,
+    isSaving: Boolean = false,
+    isSaved: Boolean = false,
+    onSaveImage: ImageSaveAction? = null,
 ) {
-    var gallery by remember { mutableStateOf<GallerySelection?>(null) }
-    var video by remember { mutableStateOf<VideoContent?>(null) }
+    var gallery by retain { mutableStateOf<GallerySelection?>(null) }
+    var video by retain { mutableStateOf<VideoContent?>(null) }
     val actionVisibility = capabilities.actionVisibility(hasPage = state.page != null)
+    val replySettings = onOpenReplySettings?.takeIf { state.page != null && !capabilities.canReply }
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     var appliedInitialDestination by rememberSaveable(initialDestination) { mutableStateOf(false) }
@@ -424,6 +429,7 @@ fun ThreadScreen(
                             onVideoClick = { video = it },
                             onOpenSubposts = onOpenSubposts,
                             alwaysShowSubpostOpenAction = capabilities.alwaysShowSubpostOpenAction,
+                            onOpenReplySettings = replySettings,
                             onToggleLike = onToggleThreadLike,
                             capabilities = capabilities,
                         )
@@ -436,7 +442,8 @@ fun ThreadScreen(
                     items(items = state.posts, key = { "post-${it.id}" }) { post ->
                         val metadataPlacement = threadPostMetadataPlacement(
                             isMainPost = false,
-                            hasPreviewSubposts = post.previewSubposts.isNotEmpty(),
+                            hasPreviewSubposts = post.previewSubposts.isNotEmpty() ||
+                                (capabilities.alwaysShowSubpostOpenAction && post.subpostCount > 0),
                         )
                         ReaderCard(
                             cornerRadius = 0.dp,
@@ -481,7 +488,7 @@ fun ThreadScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                     item(key = "footer") {
-                        ThreadFooter(state, onLoadMore, onRetry)
+                        ThreadFooter(state, onLoadMore, onRetry, replySettings)
                     }
                 }
             }
@@ -526,6 +533,7 @@ fun ThreadScreen(
         ImageGallery(
             images = selection.images,
             initialPage = selection.index,
+            mediaLoadingPolicy = LocalReadingPreferences.current.mediaLoading,
             onDismiss = { gallery = null },
             onDownload = onDownloadImage,
             saveAction = onSaveImage,
@@ -549,6 +557,7 @@ private fun MainPost(
     onVideoClick: (VideoContent) -> Unit,
     onOpenSubposts: (Post) -> Unit,
     alwaysShowSubpostOpenAction: Boolean,
+    onOpenReplySettings: (() -> Unit)?,
     onToggleLike: () -> Unit,
     capabilities: ThreadCapabilities,
 ) {
@@ -630,6 +639,14 @@ private fun MainPost(
             onImagesClick = onImagesClick,
             onVideoClick = onVideoClick,
         )
+        if (onOpenReplySettings != null) {
+            TextButton(
+                onClick = onOpenReplySettings,
+                modifier = Modifier.align(Alignment.End).testTag("thread-reply-settings"),
+            ) {
+                Text("前往设置开启回帖")
+            }
+        }
       }
     }
 }
@@ -753,6 +770,7 @@ private fun ThreadFooter(
     state: ThreadUiState,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
+    onOpenReplySettings: (() -> Unit)?,
 ) {
     Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
         when (
@@ -766,11 +784,16 @@ private fun ThreadFooter(
             ThreadFooterContent.Loading -> CircularProgressIndicator()
             ThreadFooterContent.Error -> TextButton(onClick = onRetry) { Text("加载失败，点击重试") }
             ThreadFooterContent.LoadMore -> TextButton(onClick = onLoadMore) { Text("加载更多回复") }
-            ThreadFooterContent.End -> Text(
-                "没有更多回复了",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            ThreadFooterContent.End -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "没有更多回复了",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onOpenReplySettings != null) {
+                    TextButton(onClick = onOpenReplySettings) { Text("回帖设置") }
+                }
+            }
             null -> Unit
         }
     }

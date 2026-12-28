@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -205,26 +206,28 @@ fun ReaderStatePane(
             when (state) {
                 is ReaderState.Loading -> {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                    Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                    Text(state.message, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
                 }
                 is ReaderState.Empty -> {
-                    Text(state.title, style = MaterialTheme.typography.titleMedium)
+                    Text(state.title, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
                     state.message?.let {
                         Text(
                             it,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
                 is ReaderState.Error -> {
-                    Text(state.title, style = MaterialTheme.typography.titleMedium)
+                    Text(state.title, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
                     Text(
                         state.message,
+                        textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    onRetry?.let { retry -> TextButton(onClick = retry) { Text(state.retryLabel) } }
+                    onRetry?.let { retry -> TextButton(onClick = retry) { Text(state.retryLabel, textAlign = TextAlign.Center) } }
                 }
             }
         }
@@ -243,13 +246,19 @@ fun ReaderSectionHeader(
     ) {
         Text(
             title,
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.weight(1f))
         trailing?.let {
-            Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                it,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+            )
         }
     }
 }

@@ -7,7 +7,7 @@ import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasStateDescription
@@ -73,6 +73,31 @@ class HomeScreenTest {
             .assertHeightIsEqualTo(48.dp)
             .performClick()
         composeRule.runOnIdle { assertEquals(1, loadMoreCalls) }
+    }
+
+    @Test
+    fun emptyFeedCentersErrorAndExposesOneRetryInsteadOfPagination() {
+        var retryCalls = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                HomeScreen(
+                    HomeUiState(threads = emptyList(), errorMessage = "请检查网络连接", hasMore = true),
+                    HomeCallbacks(),
+                    onRefresh = {},
+                    onRetry = { retryCalls++ },
+                    onLoadMore = { error("Unexpected pagination") },
+                )
+            }
+        }
+        val viewport = composeRule.onNodeWithTag("home-feed").getUnclippedBoundsInRoot()
+        val title = composeRule.onNodeWithText("加载失败").getUnclippedBoundsInRoot()
+        val retry = composeRule.onNodeWithText("重试")
+        val button = retry.getUnclippedBoundsInRoot()
+        assertEquals((viewport.left.value + viewport.right.value) / 2, (title.left.value + title.right.value) / 2, 1f)
+        assertEquals((viewport.top.value + viewport.bottom.value) / 2, (title.top.value + button.bottom.value) / 2, 2f)
+        composeRule.onNodeWithTag("home-empty-page-load-more").assertDoesNotExist()
+        retry.assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(1, retryCalls) }
     }
 
     @Test

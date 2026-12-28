@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Account
 import dev.infinityf4p.tiebapure.core.model.AccountThreadFavorite
 import dev.infinityf4p.tiebapure.core.model.BrowsingHistoryEntry
@@ -28,6 +29,7 @@ data class MessagesUiState(
     val hasMore: Boolean = true,
     val nextPage: Int = 1,
     val errorMessage: String? = null,
+    val failedOnLoadMore: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
@@ -94,6 +96,12 @@ class MessagesViewModel internal constructor(
         requestJob = modelScope.launch { load(key, replace = true, generation = generation) }
     }
 
+    fun retry() {
+        val state = _uiState.value
+        if (state.isBusy || state.errorMessage == null) return
+        if (state.failedOnLoadMore) loadMore() else refresh()
+    }
+
     fun loadMore() {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy || !state.hasMore) return
@@ -128,6 +136,7 @@ class MessagesViewModel internal constructor(
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = error.accountReadableMessage(),
+                        failedOnLoadMore = !replace,
                     )
                 }
             }
@@ -191,8 +200,8 @@ class ThreadFavoritesViewModel internal constructor(
     private val _uiState = MutableStateFlow(ThreadFavoritesUiState(isLoggedIn = account != null))
     val uiState: StateFlow<ThreadFavoritesUiState> = _uiState.asStateFlow()
     private val modelScope = coroutineScope ?: viewModelScope
-    private val externallyUncollectedThreadIds = mutableSetOf<Long>()
-    private var requestGeneration = 0
+    private val removedThreadIds = mutableSetOf<Long>()
+    private var refreshPending = false
 
     init {
         if (account != null) refresh(initial = true)
@@ -222,9 +231,9 @@ class ThreadFavoritesViewModel internal constructor(
     fun onCollectionChanged(threadId: Long, collected: Boolean) {
         if (threadId <= 0 || !_uiState.value.isLoggedIn) return
         if (collected) {
-            externallyUncollectedThreadIds -= threadId
+            removedThreadIds -= threadId
         } else {
-            externallyUncollectedThreadIds += threadId
+            removedThreadIds += threadId
             _uiState.update { state ->
                 val remainingSelection = state.selectedThreadIds - threadId
                 state.copy(
@@ -236,28 +245,38 @@ class ThreadFavoritesViewModel internal constructor(
                 )
             }
         }
-        refresh()
+        if (_uiState.value.isBusy) refreshPending = true else refresh()
+    }
+
+    // Reads and removals are serialized. A collection change while one is in
+    // flight needs a single first-page read after the operation settles.
+    private fun launchOperation(block: suspend () -> Unit) {
+        modelScope.launch {
+            block()
+            if (refreshPending && !_uiState.value.isBusy) {
+                refreshPending = false
+                refresh()
+            }
+        }
     }
 
     fun refresh(initial: Boolean = false) {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy) return
-        val generation = ++requestGeneration
-        modelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isInitialLoading = initial && it.favorites.isEmpty(),
-                    isRefreshing = !initial || it.favorites.isNotEmpty(),
-                    errorMessage = null,
-                )
-            }
+        _uiState.update {
+            it.copy(
+                isInitialLoading = initial && it.favorites.isEmpty(),
+                isRefreshing = !initial || it.favorites.isNotEmpty(),
+                errorMessage = null,
+            )
+        }
+        launchOperation {
             runCatching { repository.loadFavorites(1) to repository.threadsWithReadingPosition() }
                 .onSuccess { (page, positions) ->
-                    if (generation != requestGeneration) return@onSuccess
                     _uiState.update {
                         it.copy(
                             favorites = page.favorites
-                                .filterNot { favorite -> favorite.threadId in externallyUncollectedThreadIds }
+                                .filterNot { favorite -> favorite.threadId in removedThreadIds }
                                 .distinctBy(AccountThreadFavorite::threadId),
                             threadsWithReadingPosition = positions,
                             isInitialLoading = false,
@@ -270,7 +289,6 @@ class ThreadFavoritesViewModel internal constructor(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
-                    if (generation != requestGeneration) return@onFailure
                     _uiState.update {
                         it.copy(
                             isInitialLoading = false,
@@ -285,18 +303,16 @@ class ThreadFavoritesViewModel internal constructor(
     fun loadMore() {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy || !state.hasMore) return
-        val generation = requestGeneration
-        modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        launchOperation {
             runCatching { repository.loadFavorites(state.nextPage) }
                 .onSuccess { page ->
-                    if (generation != requestGeneration) return@onSuccess
                     _uiState.update {
                         it.copy(
                             favorites = mergeFavorites(
                                 it.favorites,
                                 page.favorites.filterNot { favorite ->
-                                    favorite.threadId in externallyUncollectedThreadIds
+                                    favorite.threadId in removedThreadIds
                                 },
                             ),
                             isLoadingMore = false,
@@ -307,7 +323,6 @@ class ThreadFavoritesViewModel internal constructor(
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
-                    if (generation != requestGeneration) return@onFailure
                     _uiState.update { it.copy(isLoadingMore = false, errorMessage = error.accountReadableMessage()) }
                 }
         }
@@ -316,10 +331,11 @@ class ThreadFavoritesViewModel internal constructor(
     fun removeSelected() {
         val ids = _uiState.value.selectedThreadIds
         if (ids.isEmpty() || _uiState.value.isBusy || ids.any { it in _uiState.value.unknownRemovalThreadIds }) return
-        modelScope.launch {
-            _uiState.update { it.copy(isRemoving = true, errorMessage = null) }
+        _uiState.update { it.copy(isRemoving = true, errorMessage = null) }
+        launchOperation {
             runCatching { repository.removeFavorites(ids) }
                 .onSuccess { result ->
+                    removedThreadIds += result.removedThreadIds
                     _uiState.update { it.applyingRemovalResult(result) }
                 }
                 .onFailure { error ->
@@ -375,9 +391,14 @@ data class BrowsingHistoryUiState(
     val isLoading: Boolean = true,
     val isMutating: Boolean = false,
     val errorMessage: String? = null,
+    val readError: String? = null,
 ) {
     val visibleEntries: List<BrowsingHistoryEntry>
-        get() = filterHistory(entries, searchText, dateFilter, todayStartEpochMilliseconds)
+        get() = if (dateFilter == HistoryDateFilter.All && searchText.isBlank()) {
+            entries
+        } else {
+            filterHistory(entries, searchText, dateFilter, todayStartEpochMilliseconds)
+        }
 }
 
 class BrowsingHistoryViewModel(
@@ -387,38 +408,69 @@ class BrowsingHistoryViewModel(
     val uiState: StateFlow<BrowsingHistoryUiState> = _uiState.asStateFlow()
 
     init {
+        observeHistory()
+    }
+
+    fun retryRead() {
+        val current = _uiState.value
+        if (current.readError == null || current.isLoading) return
+        _uiState.value = current.copy(isLoading = true, readError = null)
+        observeHistory()
+    }
+
+    private fun observeHistory() {
         viewModelScope.launch {
             repository.entries
                 .catch { error ->
                     if (error is CancellationException) throw error
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.accountReadableMessage()) }
+                    _uiState.update { it.copy(isLoading = false, readError = error.accountReadableMessage()) }
                 }
                 .collect { entries ->
                     _uiState.update {
-                        it.copy(entries = entries, isLoading = false, errorMessage = null).retainingVisibleHistorySelection()
+                        it.copy(
+                            entries = entries,
+                            isLoading = false,
+                            readError = null,
+                            isSelecting = entries.isNotEmpty() && it.isSelecting,
+                            todayStartEpochMilliseconds = startOfTodayEpochMilliseconds(),
+                        ).retainingVisibleHistorySelection()
                     }
                 }
         }
     }
 
     fun setSearchText(value: String) {
-        _uiState.update { it.copy(searchText = value).retainingVisibleHistorySelection() }
+        if (!_uiState.value.isMutating) {
+            _uiState.update { it.copy(searchText = value).retainingVisibleHistorySelection() }
+        }
     }
 
     fun setDateFilter(value: HistoryDateFilter) {
-        _uiState.update { it.copy(dateFilter = value).retainingVisibleHistorySelection() }
+        if (!_uiState.value.isMutating) {
+            _uiState.update {
+                it.copy(dateFilter = value, todayStartEpochMilliseconds = startOfTodayEpochMilliseconds())
+                    .retainingVisibleHistorySelection()
+            }
+        }
     }
 
     fun setSelecting(selecting: Boolean) {
-        _uiState.update { it.copy(isSelecting = selecting, selectedThreadIds = if (selecting) it.selectedThreadIds else emptySet()) }
+        _uiState.update {
+            if (it.isMutating) it else it.copy(
+                isSelecting = selecting,
+                selectedThreadIds = if (selecting) it.selectedThreadIds else emptySet(),
+                errorMessage = null,
+            )
+        }
     }
 
     fun toggleSelection(threadId: Long) {
         _uiState.update { state ->
+            if (state.isMutating || state.visibleEntries.none { it.thread.id == threadId }) return@update state
             val selected = state.selectedThreadIds.toMutableSet().apply {
                 if (!add(threadId)) remove(threadId)
             }
-            state.copy(isSelecting = true, selectedThreadIds = selected)
+            state.copy(isSelecting = true, selectedThreadIds = selected, errorMessage = null)
         }
     }
 
@@ -434,16 +486,21 @@ class BrowsingHistoryViewModel(
     }
 
     private fun mutate(action: suspend () -> Unit) {
+        val current = _uiState.value
+        if (current.isMutating || !_uiState.compareAndSet(current, current.copy(isMutating = true, errorMessage = null))) {
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isMutating = true, errorMessage = null) }
-            runCatching { action() }
-                .onSuccess {
-                    _uiState.update { it.copy(isMutating = false, selectedThreadIds = emptySet(), isSelecting = false) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update { it.copy(isMutating = false, errorMessage = error.accountReadableMessage()) }
-                }
+            try {
+                action()
+                _uiState.update { it.copy(selectedThreadIds = emptySet(), isSelecting = false) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.accountReadableMessage()) }
+            } finally {
+                _uiState.update { it.copy(isMutating = false) }
+            }
         }
     }
 }
@@ -499,12 +556,12 @@ internal fun filterHistory(
 }
 
 internal fun mergeMessages(existing: List<TiebaMessage>, incoming: List<TiebaMessage>): List<TiebaMessage> =
-    (existing + incoming).distinctBy(TiebaMessage::id)
+    existing.mergePageBy(incoming, TiebaMessage::id)
 
 internal fun mergeFavorites(
     existing: List<AccountThreadFavorite>,
     incoming: List<AccountThreadFavorite>,
-): List<AccountThreadFavorite> = (existing + incoming).distinctBy(AccountThreadFavorite::threadId)
+): List<AccountThreadFavorite> = existing.mergePageBy(incoming, AccountThreadFavorite::threadId)
 
 private fun ThreadFavoritesUiState.retainingVisibleSelection(): ThreadFavoritesUiState {
     val visible = visibleFavorites.mapTo(mutableSetOf()) { it.favorite.threadId }
@@ -512,6 +569,7 @@ private fun ThreadFavoritesUiState.retainingVisibleSelection(): ThreadFavoritesU
 }
 
 private fun BrowsingHistoryUiState.retainingVisibleHistorySelection(): BrowsingHistoryUiState {
+    if (selectedThreadIds.isEmpty()) return this
     val visible = visibleEntries.mapTo(mutableSetOf()) { it.thread.id }
     return copy(selectedThreadIds = selectedThreadIds intersect visible)
 }

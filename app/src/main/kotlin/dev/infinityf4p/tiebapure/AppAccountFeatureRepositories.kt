@@ -255,7 +255,7 @@ class AppAccountFeatureRepositories(
         override val entries: Flow<List<BrowsingHistoryEntry>> = historyEntries
 
         override suspend fun removeEntries(threadIds: Set<Long>) {
-            threadIds.toList().sorted().forEach { database.browsingHistoryDao().remove(it) }
+            if (threadIds.isNotEmpty()) database.browsingHistoryDao().removeEntries(threadIds)
         }
 
         override suspend fun clear() {
@@ -263,10 +263,10 @@ class AppAccountFeatureRepositories(
         }
     }
 
-    val profileEdit: ProfileEditRepository = ProfileEditRepository { request ->
+    fun profileEdit(owner: Account?, profileId: Long) = ProfileEditRepository { request ->
         withRequiredAccount { current ->
+            requireProfileOwner(owner, current, profileId)
             mutationRepository.updateOwnProfile(current, request)
-            repositories.user.profile(current.toUserSummary(), current)
         }
     }
 
@@ -364,9 +364,8 @@ private fun BrowsingHistoryEntity.toBrowsingHistoryEntry(): BrowsingHistoryEntry
     visitedAtEpochMilliseconds = visitedAtMilliseconds,
 )
 
-private fun Account.toUserSummary(): UserSummary = UserSummary(
-    id = uid.toLongOrNull() ?: error("当前账号 UID 无效，请重新登录。"),
-    name = name,
-    displayName = displayName,
-    portrait = portrait,
-)
+internal fun requireProfileOwner(owner: Account?, current: Account, profileId: Long) {
+    check(profileId > 0 && owner?.uid?.toLongOrNull() == profileId &&
+        owner.sessionIdentity() == current.sessionIdentity()
+    ) { "编辑资料的登录状态已变化，请重新打开个人主页。" }
+}

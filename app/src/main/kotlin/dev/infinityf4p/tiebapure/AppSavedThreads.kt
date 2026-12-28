@@ -1,10 +1,11 @@
 package dev.infinityf4p.tiebapure
 
 import android.content.Context
+import androidx.room.withTransaction
 import dev.infinityf4p.tiebapure.core.data.SavedThreadEntity
 import dev.infinityf4p.tiebapure.core.data.SavedThreadMetadata
+import dev.infinityf4p.tiebapure.core.data.ThreadRepository
 import dev.infinityf4p.tiebapure.core.data.TiebaPureDatabase
-import dev.infinityf4p.tiebapure.core.data.TiebaRepositories
 import dev.infinityf4p.tiebapure.core.model.Account
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
 import dev.infinityf4p.tiebapure.core.model.Forum
@@ -17,6 +18,7 @@ import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserSummary
 import dev.infinityf4p.tiebapure.core.model.VideoContent
 import dev.infinityf4p.tiebapure.core.model.VoiceContent
+import dev.infinityf4p.tiebapure.core.model.plainText
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -25,9 +27,15 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -112,7 +120,7 @@ data class SavedThreadSnapshot(
         check(posts.all { saved ->
             (saved.post.id > 0uL || saved.post.floor == 1 && saved.post.blocks.isNotEmpty()) &&
                 saved.post.threadId == thread.id && saved.post.floor > 0 &&
-                saved.subposts.all { it.id > 0uL && it.floor > 0 } &&
+                saved.subposts.all(Subpost::isValidForSnapshot) &&
                 saved.subposts.map(Subpost::id).distinct().size == saved.subposts.size
         }) { "帖子楼层不完整。" }
         check(postIDs.distinct().size == posts.size && postFloors.distinct().size == posts.size) {
@@ -157,8 +165,8 @@ data class SavedThreadListItem(
 )
 
 class AppSavedThreadRepository(
-    database: TiebaPureDatabase,
-    private val repositories: TiebaRepositories,
+    private val database: TiebaPureDatabase,
+    private val threadRepository: ThreadRepository,
     private val account: () -> Account?,
     private val mediaStore: AppSavedThreadMediaStore,
     context: Context,
@@ -166,7 +174,12 @@ class AppSavedThreadRepository(
 ) {
     private val dao = database.savedThreadDao()
     private val saveMutex = Mutex()
-    private val backup = AppSavedThreadBackupService(context, dao, mediaStore)
+    // Accessed under saveMutex. Do not hold the mutex while fetching a post
+    // or downloading media: readers and saves of other threads can continue.
+    private val pendingSaves = mutableMapOf<Long, Job>()
+    private val backup = AppSavedThreadBackupService(context, database, mediaStore)
+
+    fun observeIsSaved(threadId: Long): Flow<Boolean> = dao.observeIsSaved(threadId).distinctUntilChanged()
 
     val entries: Flow<List<SavedThreadListItem>> = dao.observeAll().map { values ->
         values.map(SavedThreadMetadata::toListItem)
@@ -175,9 +188,29 @@ class AppSavedThreadRepository(
     suspend fun save(
         source: SavedThreadSaveSource,
         mode: SavedThreadMediaMode = SavedThreadMediaMode.TextOnly,
-    ): SavedThreadSaveResult {
+    ): SavedThreadSaveResult = withContext(Dispatchers.IO) {
         val threadId = source.page.thread.id
         require(threadId > 0) { "帖子 ID 无效。" }
+        val job = coroutineContext.job
+        saveMutex.withLock {
+            pendingSaves.put(threadId, job)?.cancel()
+        }
+        try {
+            captureAndSave(source, mode)
+        } finally {
+            withContext(NonCancellable) {
+                saveMutex.withLock {
+                    if (pendingSaves[threadId] === job) pendingSaves.remove(threadId)
+                }
+            }
+        }
+    }
+
+    private suspend fun captureAndSave(
+        source: SavedThreadSaveSource,
+        mode: SavedThreadMediaMode,
+    ): SavedThreadSaveResult {
+        val threadId = source.page.thread.id
         val savedAt = nowMilliseconds()
         val baseline = savedThreadBaseline(source, savedAt, mode).validated()
         val existing = serialized {
@@ -187,7 +220,7 @@ class AppSavedThreadRepository(
         }
         val fallback = existing ?: persistInitialBaseline(baseline)
         val captured = try {
-            capture(source, baseline).validated()
+            SavedThreadCapture(threadRepository, account()).capture(baseline).validated()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -225,8 +258,22 @@ class AppSavedThreadRepository(
                 retainedPrevious = existing != null,
             )
         }
+        return try {
+            currentCoroutineContext().ensureActive()
+            savePrepared(prepared, existing, textSnapshot, mode)
+        } finally {
+            // Also covers cancellation while waiting to enter commit().
+            prepared.transaction.discardStaging()
+        }
+    }
+
+    private suspend fun savePrepared(
+        prepared: PreparedSavedThreadMedia,
+        existing: SavedThreadSnapshot?,
+        textSnapshot: SavedThreadSnapshot,
+        mode: SavedThreadMediaMode,
+    ): SavedThreadSaveResult {
         if (!prepared.snapshot.mediaCaptureComplete && existing?.mediaAssets?.isNotEmpty() == true) {
-            prepared.transaction.rollback()
             val preserved = textSnapshot.copy(
                 mediaMode = existing.mediaMode,
                 mediaAssets = existing.mediaAssets,
@@ -244,7 +291,6 @@ class AppSavedThreadRepository(
         }
         val encoded = encodeBestEffort(prepared.snapshot)
         if (encoded == null) {
-            prepared.transaction.rollback()
             return SavedThreadSaveResult(
                 fallbackAfterEnrichmentFailure(existing, textSnapshot, mode),
                 retainedPrevious = existing != null,
@@ -281,16 +327,20 @@ class AppSavedThreadRepository(
     }
 
     private suspend fun commit(prepared: PreparedSavedThreadMedia, encoded: ByteArray): SavedThreadSnapshot = serialized {
-        try {
-            prepared.transaction.commit()
-            dao.upsert(prepared.snapshot.toEntity(encoded))
-        } catch (error: Throwable) {
-            prepared.transaction.rollback()
-            throw error
+        // Once the file swap starts, finish the database write or roll both
+        // sides back together, even if the caller leaves the screen.
+        withContext(NonCancellable) {
+            try {
+                prepared.transaction.commit()
+                dao.upsert(prepared.snapshot.toEntity(encoded))
+            } catch (error: Throwable) {
+                prepared.transaction.rollback()
+                throw error
+            }
+            runCatching { prepared.transaction.finish() }
+            runCatching { mediaStore.removeOrphans(dao.threadIds().toSet()) }
+            prepared.snapshot
         }
-        runCatching { prepared.transaction.finish() }
-        runCatching { mediaStore.removeOrphans(dao.threadIds().toSet()) }
-        prepared.snapshot
     }
 
     private fun fallbackAfterEnrichmentFailure(
@@ -315,11 +365,13 @@ class AppSavedThreadRepository(
 
     suspend fun remove(threadId: Long) = serialized {
         dao.remove(threadId)
+        pendingSaves.remove(threadId)?.cancel()
         mediaStore.remove(threadId)
     }
 
     suspend fun clearAll() = serialized {
         dao.clear()
+        cancelPendingSaves()
         mediaStore.clear()
     }
 
@@ -330,15 +382,28 @@ class AppSavedThreadRepository(
     suspend fun exportBackup(uri: String): Int = serialized { backup.export(uri) }
 
     suspend fun importBackup(uri: String, mode: SavedThreadImportMode): SavedThreadBackupImportResult =
-        serialized { backup.import(uri, mode) }
+        serialized {
+            backup.import(uri, mode) { importedIDs ->
+                when (mode) {
+                    SavedThreadImportMode.Replace -> cancelPendingSaves()
+                    SavedThreadImportMode.Merge -> importedIDs.forEach { pendingSaves.remove(it)?.cancel() }
+                }
+            }.also { repairMediaStorage() }
+        }
+
+    private fun cancelPendingSaves() {
+        pendingSaves.values.forEach { it.cancel() }
+        pendingSaves.clear()
+    }
 
     suspend fun checkForUpdates(threadId: Long? = null): SavedThreadUpdateCheckResult {
-        val targetIDs = serialized {
-            if (threadId == null) dao.threadIds() else listOfNotNull(dao.load(threadId)?.threadId)
+        val targets = serialized {
+            val metadata = if (threadId == null) dao.metadata() else listOfNotNull(dao.metadata(threadId))
+            metadata.associateBy(SavedThreadMetadata::threadId)
         }
         val activeAccount = account()
-        val remote = targetIDs.associateWith { targetID ->
-            val page = repositories.thread.page(
+        val remote = targets.keys.associateWith { targetID ->
+            val page = threadRepository.page(
                 threadId = targetID,
                 page = 1,
                 sort = ThreadReplySort.Ascending,
@@ -348,180 +413,59 @@ class AppSavedThreadRepository(
             maxOf(0, page.thread.replyCount) to nowMilliseconds()
         }
         return serialized {
-            val current = dao.load(targetIDs)
-            val updated = current.mapNotNull { entity ->
-                val (latest, checkedAt) = remote[entity.threadId] ?: return@mapNotNull null
-                SavedThreadBlobCodec.decode(entity.snapshotBlob).validated().copy(
-                    lastCheckedAtMilliseconds = checkedAt,
-                    latestReplyCount = latest,
-                ).validated()
+            // Avoid writing an old response over a newly saved, checked or
+            // imported snapshot. Keep only one decoded thread in memory.
+            database.withTransaction {
+                var checked = 0
+                var changed = 0
+                var replies = 0L
+                for ((id, response) in remote) {
+                    if (dao.metadata(id) != targets[id]) continue
+                    val entity = dao.load(id) ?: continue
+                    val updated = SavedThreadBlobCodec.decode(entity.snapshotBlob).validated().copy(
+                        lastCheckedAtMilliseconds = response.second,
+                        latestReplyCount = response.first,
+                    ).validated()
+                    check(updated.thread.id == id) { "本地保存索引与快照不一致。" }
+                    dao.upsert(updated.toEntity(SavedThreadBlobCodec.encode(updated)))
+                    checked++
+                    if (updated.newReplyCount > 0) changed++
+                    replies += updated.newReplyCount.toLong()
+                }
+                SavedThreadUpdateCheckResult(checked, changed, replies.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             }
-            dao.upsertAll(updated.map { it.toEntity(SavedThreadBlobCodec.encode(it)) })
-            SavedThreadUpdateCheckResult(
-                checkedThreads = updated.size,
-                changedThreads = updated.count { it.newReplyCount > 0 },
-                newReplies = updated.sumOf(SavedThreadSnapshot::newReplyCount),
-            )
         }
     }
 
     private suspend fun <T> serialized(action: suspend () -> T): T = withContext(Dispatchers.IO) {
-        saveMutex.withLock { action() }
+        saveMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            action()
+        }
     }
 
     private suspend fun repairMediaStorage() {
-        val validThreadIDs = dao.threadIds().toSet()
-        val pendingRecoveryIDs = mediaStore.pendingRecoveryThreadIds().intersect(validThreadIDs)
-        val metadataEntities = dao.loadNeedingMetadataRepair(CURRENT_METADATA_VERSION)
-        val recoveryEntities = dao.load(pendingRecoveryIDs)
-        val decoded = (metadataEntities + recoveryEntities)
-            .distinctBy(SavedThreadEntity::threadId)
-            .mapNotNull { entity ->
-                runCatching { SavedThreadBlobCodec.decode(entity.snapshotBlob).validated() }
-                    .getOrNull()?.let { entity.threadId to it }
-            }.toMap()
-        val repairedMetadata = metadataEntities.mapNotNull { entity ->
-            decoded[entity.threadId]?.toEntity(entity.snapshotBlob)
+        val rows = dao.metadata()
+        val validThreadIDs = rows.mapTo(mutableSetOf(), SavedThreadMetadata::threadId)
+        for (row in rows) {
+            if (row.metadataVersion >= CURRENT_METADATA_VERSION) continue
+            val entity = dao.load(row.threadId) ?: continue
+            val snapshot = entity.decodedForRepair() ?: continue
+            dao.refreshMetadata(listOf(snapshot.toEntity(entity.snapshotBlob)))
         }
-        if (repairedMetadata.isNotEmpty()) dao.refreshMetadata(repairedMetadata)
-        val textOnlyThreadIDs = dao.threadIdsWithMediaMode(SavedThreadMediaMode.TextOnly.name).toSet()
-        mediaStore.repair(
-            validThreadIDs,
-            decoded.filterKeys(pendingRecoveryIDs::contains),
-            textOnlyThreadIDs,
-        )
+        val textOnlyIDs = dao.threadIdsWithMediaMode(SavedThreadMediaMode.TextOnly.name).toSet()
+        mediaStore.repair(validThreadIDs, textOnlyIDs) { id ->
+            dao.load(id)?.decodedForRepair()
+        }
     }
 
-    private suspend fun capture(
-        source: SavedThreadSaveSource,
-        baseline: SavedThreadSnapshot,
-    ): SavedThreadSnapshot {
-        val threadId = source.page.thread.id
-        val activeAccount = account()
-        val first = attemptSavedThreadRequest {
-            repositories.thread.page(
-                threadId = threadId,
-                page = 1,
-                sort = ThreadReplySort.Ascending,
-                account = activeAccount,
-            )
-        } ?: return baseline
-        if (first.thread.id != threadId) return baseline
-        val mainPost = first.mainPostResolved() ?: checkNotNull(baseline.mainPost).post
-        val forum = first.forum.takeIf { it.id > 0 || it.name.isNotBlank() || it.displayName.isNotBlank() }
-            ?: baseline.forum
-
-        val postsById = linkedMapOf(mainPost.id to mainPost)
-        baseline.posts.asSequence().map(SavedThreadPostSnapshot::post).forEach { post ->
-            if (post.floor > 1 && post.id > 0uL && post.threadId == threadId && post.id !in postsById) {
-                postsById[post.id] = post
-            }
-        }
-        first.posts.forEach { post ->
-            if (post.floor > 1 && post.id > 0uL && post.threadId == threadId) postsById[post.id] = post
-        }
-        var repliesComplete = first.totalPage in 1..MAXIMUM_PAGES && first.currentPage == 1 &&
-            (first.totalPage > 1 || !first.hasMore)
-        val targetPage = first.totalPage.coerceIn(1, MAXIMUM_PAGES)
-        for (pageNumber in 2..targetPage) {
-            val page = attemptSavedThreadRequest {
-                repositories.thread.page(
-                    threadId = threadId,
-                    page = pageNumber,
-                    forumId = forum.id.takeIf { it > 0 },
-                    sort = ThreadReplySort.Ascending,
-                    account = activeAccount,
-                )
-            }
-            if (page == null || page.thread.id != threadId || page.currentPage != pageNumber) {
-                repliesComplete = false
-                continue
-            }
-            page.posts.forEach { post ->
-                if (post.floor > 1 && post.id > 0uL && post.threadId == threadId) postsById[post.id] = post
-            }
-        }
-
-        val orderedPosts = postsById.values.sortedWith(compareBy<Post> { it.floor }.thenBy { it.id })
-        if (orderedPosts.count { it.floor > 1 } < first.thread.replyCount.coerceAtLeast(0)) {
-            repliesComplete = false
-        }
-        var subpostsComplete = true
-        val savedPosts = orderedPosts.map { post ->
-            val known = baseline.posts.firstOrNull { it.post.id == post.id && it.post.floor == post.floor }
-                ?.subposts.orEmpty()
-            val captured = loadAllSubposts(forum.id, post, activeAccount, known)
-            if (!captured.complete) subpostsComplete = false
-            SavedThreadPostSnapshot(post.copy(previewSubposts = emptyList()), captured.values)
-        }
-        return baseline.copy(
-            thread = first.thread,
-            forum = forum,
-            posts = savedPosts,
-            replyCaptureComplete = repliesComplete,
-            subpostCaptureComplete = subpostsComplete,
-        )
-    }
-
-    private suspend fun loadAllSubposts(
-        forumId: Long,
-        post: Post,
-        activeAccount: Account?,
-        knownSubposts: List<Subpost>,
-    ): CapturedSubposts {
-        val values = linkedMapOf<ULong, Subpost>()
-        (knownSubposts + post.previewSubposts).forEach { subpost ->
-            if (subpost.id > 0uL && subpost.floor > 0 && subpost.id !in values) {
-                values[subpost.id] = subpost
-            }
-        }
-        if (post.subpostCount <= values.size) return CapturedSubposts(values.sortedSubposts(), complete = true)
-        if (post.id == 0uL || forumId <= 0) return CapturedSubposts(values.sortedSubposts(), complete = false)
-        val first = attemptSavedThreadRequest {
-            repositories.thread.subposts(
-                threadId = post.threadId,
-                postId = post.id,
-                forumId = forumId,
-                page = 1,
-                account = activeAccount,
-            )
-        } ?: return CapturedSubposts(values.sortedSubposts(), complete = false)
-        var complete = first.totalPage in 1..MAXIMUM_PAGES && first.currentPage == 1 &&
-            (first.totalPage > 1 || !first.hasMore)
-        first.subposts.forEach { subpost ->
-            if (subpost.id > 0uL && subpost.floor > 0) values[subpost.id] = subpost
-        }
-        val targetPage = first.totalPage.coerceIn(1, MAXIMUM_PAGES)
-        for (pageNumber in 2..targetPage) {
-            val page = attemptSavedThreadRequest {
-                repositories.thread.subposts(
-                    threadId = post.threadId,
-                    postId = post.id,
-                    forumId = forumId,
-                    page = pageNumber,
-                    account = activeAccount,
-                )
-            }
-            if (page == null || page.currentPage != pageNumber) {
-                complete = false
-                continue
-            }
-            page.subposts.forEach { subpost ->
-                if (subpost.id > 0uL && subpost.floor > 0) values[subpost.id] = subpost
-            }
-        }
-        if (values.size < maxOf(post.subpostCount, post.previewSubposts.size)) {
-            complete = false
-        }
-        return CapturedSubposts(values.sortedSubposts(), complete)
-    }
+    private fun SavedThreadEntity.decodedForRepair(): SavedThreadSnapshot? = runCatching {
+        SavedThreadBlobCodec.decode(snapshotBlob).validated().takeIf { it.thread.id == threadId }
+    }.getOrNull()
 
     private companion object {
-        const val MAXIMUM_PAGES = 10_000
         const val CURRENT_METADATA_VERSION = 1
     }
-
-    private data class CapturedSubposts(val values: List<Subpost>, val complete: Boolean)
 }
 
 internal fun savedThreadBaseline(
@@ -589,26 +533,35 @@ internal fun savedThreadBaseline(
             displayName = page.thread.forumName?.let { if (it.endsWith("吧")) it else "${it}吧" } ?: "未知贴吧",
             avatarUrl = page.thread.forumAvatarUrl,
         )
-    val savedReplyCount = savedPosts.count { it.post.floor > 1 }
     return SavedThreadSnapshot(
         thread = page.thread,
         forum = forum,
         posts = savedPosts,
         savedAtMilliseconds = savedAtMilliseconds,
-        replyCaptureComplete = !page.hasMore && savedReplyCount >= page.thread.replyCount.coerceAtLeast(0),
-        subpostCaptureComplete = savedPosts.all { it.subposts.size >= it.post.subpostCount.coerceAtLeast(0) },
+        replyCaptureComplete = !page.pageNumberInferred && !page.hasMore &&
+            page.currentPage == 1 && page.totalPage == 1 && savedPosts.coversThreadTotal(page.thread.replyCount),
+        subpostCaptureComplete = savedPosts.all { saved ->
+            if (saved.post.subpostCount > 0) saved.subposts.size >= saved.post.subpostCount
+            else saved.subposts.isEmpty()
+        },
         mediaCaptureComplete = requestedMode == SavedThreadMediaMode.TextOnly,
     )
 }
 
-private fun List<Subpost>.validSubposts(): List<Subpost> = asSequence()
-    .filter { it.id > 0uL && it.floor > 0 }
-    .distinctBy(Subpost::id)
-    .sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
-    .toList()
+// pb/page replyNum includes the main post and nested replies. Attribute a
+// missing child to its own capture status, not also to a missing parent floor.
+internal fun List<SavedThreadPostSnapshot>.coversThreadTotal(reported: Int): Boolean =
+    sumOf { 1L + maxOf(it.post.subpostCount, it.subposts.size) } >= reported.toLong()
 
-private fun LinkedHashMap<ULong, Subpost>.sortedSubposts(): List<Subpost> =
-    values.sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
+// A missing child floor defaults to zero on pb/floor. The ID must still be valid.
+internal fun Subpost.isValidForSnapshot(): Boolean = id > 0uL && floor >= 0
+
+internal fun Collection<Subpost>.inSavedOrder(): List<Subpost> =
+    if (any { it.floor == 0 }) toList()
+    else sortedWith(compareBy<Subpost> { it.floor }.thenBy { it.id })
+
+internal fun List<Subpost>.validSubposts(): List<Subpost> =
+    filter(Subpost::isValidForSnapshot).distinctBy(Subpost::id).inSavedOrder()
 
 private val SavedThreadSnapshot.contentItemCount: Long
     get() = posts.size.toLong() + posts.sumOf { it.subposts.size.toLong() }
@@ -627,8 +580,8 @@ private fun SavedThreadSnapshot.mainPostOnly(): SavedThreadSnapshot {
                 subposts = emptyList(),
             ),
         ),
-        replyCaptureComplete = thread.replyCount <= 0,
-        subpostCaptureComplete = main.post.subpostCount <= 0,
+        replyCaptureComplete = replyCaptureComplete && posts.size == 1,
+        subpostCaptureComplete = main.post.subpostCount <= 0 && main.subposts.isEmpty(),
     )
 }
 
@@ -653,11 +606,29 @@ data class SavedThreadUpdateCheckResult(
     val newReplies: Int,
 )
 
-private fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity(
+private const val MAX_LIST_FIELD_LENGTH = 512
+
+private fun String.listField(): String =
+    if (length <= MAX_LIST_FIELD_LENGTH) this
+    else take(MAX_LIST_FIELD_LENGTH).dropLastWhile { it.isHighSurrogate() }
+
+private fun ThreadSummary.listTitle(): String {
+    if (title.isNotBlank()) return title.listField()
+    return buildString {
+        for (block in blocks) {
+            val text = block.plainText() ?: continue
+            append(text, 0, minOf(text.length, MAX_LIST_FIELD_LENGTH - length))
+            if (length == MAX_LIST_FIELD_LENGTH) break
+        }
+        if (lastOrNull()?.isHighSurrogate() == true) deleteCharAt(lastIndex)
+    }
+}
+
+internal fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity(
     threadId = thread.id,
-    title = thread.title.ifBlank { thread.textPreview },
-    authorName = thread.author.resolvedDisplayName,
-    forumName = forum.displayName.ifBlank { forum.name },
+    title = thread.listTitle(),
+    authorName = thread.author.resolvedDisplayName.listField(),
+    forumName = forum.displayName.ifBlank { forum.name }.listField(),
     savedAtMilliseconds = savedAtMilliseconds,
     snapshotBlob = encoded,
     mediaMode = mediaMode.name,
@@ -667,7 +638,7 @@ private fun SavedThreadSnapshot.toEntity(encoded: ByteArray) = SavedThreadEntity
     metadataVersion = 1,
 )
 
-private fun dev.infinityf4p.tiebapure.core.model.ThreadPage.mainPostResolved(): Post? =
+internal fun ThreadPage.mainPostResolved(): Post? =
     mainPost ?: posts.firstOrNull { it.floor == 1 }
 
 private fun SavedThreadMetadata.toListItem(): SavedThreadListItem {

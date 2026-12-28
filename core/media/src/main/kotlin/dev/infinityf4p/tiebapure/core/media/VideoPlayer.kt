@@ -1,32 +1,44 @@
 package dev.infinityf4p.tiebapure.core.media
 
 import android.content.Context
-import android.net.Uri
+import android.view.View
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -35,13 +47,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.retain.RetainedEffect
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +62,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -60,51 +74,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.infinityf4p.tiebapure.core.model.VideoContent
 import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-
-private sealed interface VideoPlayerState {
-    data class Loading(val progress: Float?) : VideoPlayerState
-
-    sealed interface LocalPlayback : VideoPlayerState {
-        val lease: VideoFileLease
-    }
-
-    data class Preparing(override val lease: VideoFileLease) : LocalPlayback
-    data class Ready(override val lease: VideoFileLease) : LocalPlayback
-    data class Failed(val message: String, val retryable: Boolean) : VideoPlayerState
-}
-
-internal data class VideoPlaybackRequest(
-    val sourceUrl: String,
-    val generation: Int,
-)
-
-internal fun acceptsVideoPlaybackUpdate(
-    activeRequest: VideoPlaybackRequest?,
-    updateRequest: VideoPlaybackRequest,
-): Boolean = activeRequest == updateRequest
-
-internal fun mergeVideoDownloadProgress(current: Float?, candidate: Float): Float? {
-    if (!candidate.isFinite() || candidate <= 0f) return current
-    val normalized = candidate.coerceIn(0f, 1f)
-    return maxOf(current ?: 0f, normalized)
-}
-
-internal fun shouldPauseVideoForLifecycleEvent(event: Lifecycle.Event): Boolean =
-    event == Lifecycle.Event.ON_STOP
 
 class VideoFileLease internal constructor(
     val file: File,
@@ -125,23 +102,15 @@ class SecureVideoDownloadClient internal constructor(
 ) {
     constructor(context: Context) : this(context, OkHttpClient(), MAXIMUM_VIDEO_BYTES)
 
-    private val directory = File(context.cacheDir, "video-playback")
     private val downloader = SecureMediaDownloader(
-        directory = directory,
+        directory = File(context.cacheDir, "video-playback"),
         suppliedClient = client,
         maximumBytes = maximumBytes,
         kind = RemoteMediaKind.Video,
     )
 
-    init {
-        removeStalePlaybackFiles(directory)
-    }
-
     suspend fun download(url: String, onProgress: (Float) -> Unit = {}): VideoFileLease {
-        OfflineMediaPolicy.resolve(url)?.let { local ->
-            check(MediaFileSignatures.matches(local, "video/mp4", RemoteMediaKind.Video)) {
-                "Unsupported local video"
-            }
+        OfflineMediaPolicy.playbackFile(url, OfflineMediaKind.Video)?.let { local ->
             onProgress(1f)
             return VideoFileLease(local)
         }
@@ -160,75 +129,31 @@ fun VideoPlayer(
     onDismiss: () -> Unit,
 ) {
     val videoUrl = video.videoUrl?.takeIf {
-        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.resolve(it) != null
+        MediaUrlPolicy.isAllowedDownloadableVideo(it) || OfflineMediaPolicy.isCandidate(it)
     }
-    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.resolve(it) != null }
+    val coverUrl = video.coverUrl?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.isCandidate(it) }
     val webUrl = video.webUrl?.takeIf(MediaUrlPolicy::isAllowed)
-    val context = LocalContext.current.applicationContext
-    val downloader = remember { SecureVideoDownloadClient(context) }
-    val scope = rememberCoroutineScope()
+    val app = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uriHandler = LocalUriHandler.current
-    val sessionOwner = remember {
-        OrderedVideoSessionOwner<ExoPlayer, VideoFileLease>(
-            disposePlayer = ExoPlayer::release,
-            disposeLease = VideoFileLease::release,
-        )
+    val session = retain(videoUrl, webUrl != null) {
+        VideoPlaybackSession(app, videoUrl, webUrl != null)
     }
-    var retryGeneration by remember(videoUrl) { mutableIntStateOf(0) }
-    val request = remember(videoUrl, retryGeneration) {
-        videoUrl?.let { VideoPlaybackRequest(it, retryGeneration) }
-    }
-    val latestRequest by rememberUpdatedState(request)
-    var state by remember(videoUrl) {
-        mutableStateOf<VideoPlayerState>(
+    val activity = LocalActivity.current
+    DisposableEffect(lifecycleOwner, session, activity) {
+        val observer = LifecycleEventObserver { _, event ->
             when {
-                videoUrl != null -> VideoPlayerState.Loading(progress = null)
-                webUrl != null -> VideoPlayerState.Failed(
-                    message = "此视频需在浏览器中播放",
-                    retryable = false,
-                )
-                else -> VideoPlayerState.Failed(
-                    message = "视频地址不可用",
-                    retryable = false,
-                )
-            },
-        )
-    }
-
-    LaunchedEffect(request) {
-        sessionOwner.release()
-        VoicePlaybackCoordinator.shared(context).stop()
-        val activeRequest = request ?: return@LaunchedEffect
-        state = VideoPlayerState.Loading(progress = null)
-        try {
-            val lease = downloader.download(activeRequest.sourceUrl) { progress ->
-                scope.launch {
-                    if (!acceptsVideoPlaybackUpdate(latestRequest, activeRequest)) return@launch
-                    val loading = state as? VideoPlayerState.Loading ?: return@launch
-                    state = loading.copy(
-                        progress = mergeVideoDownloadProgress(loading.progress, progress),
-                    )
-                }
-            }
-            if (!acceptsVideoPlaybackUpdate(latestRequest, activeRequest)) {
-                lease.release()
-                return@LaunchedEffect
-            }
-            sessionOwner.replaceLease(lease)
-            state = VideoPlayerState.Preparing(lease)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            if (acceptsVideoPlaybackUpdate(latestRequest, activeRequest)) {
-                state = VideoPlayerState.Failed(
-                    message = "视频加载失败\n请检查网络后重试",
-                    retryable = true,
-                )
+                event == Lifecycle.Event.ON_START -> session.onHostStarted()
+                shouldPauseVideoForLifecycleEvent(event) ->
+                    session.onHostStopped(changingConfiguration = activity?.isChangingConfigurations == true)
             }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(sessionOwner) {
-        onDispose(sessionOwner::release)
+    RetainedEffect(session) {
+        session.start()
+        onRetire { session.close() }
     }
 
     Dialog(
@@ -240,8 +165,9 @@ fun VideoPlayer(
             decorFitsSystemWindows = false,
         ),
     ) {
+        MediaDialogWindowEffect()
         BackHandler(onBack = onDismiss)
-        when (val current = state) {
+        when (val current = session.state) {
             is VideoPlayerState.Loading -> VideoLoading(
                 coverUrl = coverUrl,
                 progress = current.progress,
@@ -252,38 +178,19 @@ fun VideoPlayer(
                 message = current.message,
                 retryable = current.retryable,
                 webUrl = webUrl,
-                onRetry = { retryGeneration += 1 },
+                onRetry = session::start,
                 onOpenWeb = { url ->
-                    runCatching { uriHandler.openUri(url) }
-                        .onSuccess { onDismiss() }
+                    runCatching { uriHandler.openUri(url) }.onSuccess { onDismiss() }
                 },
                 onDismiss = onDismiss,
             )
-            is VideoPlayerState.LocalPlayback -> {
-                val activeRequest = request
-                if (activeRequest != null) {
-                    LocalVideoPlayer(
-                        lease = current.lease,
-                        coverUrl = coverUrl,
-                        isReady = current is VideoPlayerState.Ready,
-                        request = activeRequest,
-                        sessionOwner = sessionOwner,
-                        isCurrent = {
-                            acceptsVideoPlaybackUpdate(latestRequest, activeRequest) &&
-                                (state as? VideoPlayerState.LocalPlayback)?.lease === current.lease
-                        },
-                        onFirstFrame = {
-                            state = VideoPlayerState.Ready(current.lease)
-                        },
-                        onFailure = {
-                            state = VideoPlayerState.Failed(
-                                message = "视频播放失败\n请重试或在浏览器中打开",
-                                retryable = true,
-                            )
-                        },
-                        onDismiss = onDismiss,
-                    )
-                }
+            is VideoPlayerState.Playback -> key(current.player) {
+                LocalVideoPlayer(
+                    player = current.player,
+                    isReady = current.ready,
+                    coverUrl = coverUrl,
+                    onDismiss = onDismiss,
+                )
             }
         }
     }
@@ -307,8 +214,10 @@ private fun VideoFailure(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(24.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
                 .widthIn(max = 360.dp)
+                .verticalScroll(rememberScrollState())
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.76f))
                 .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -341,14 +250,14 @@ private fun VideoFailure(
                         onClick = { onOpenWeb(webUrl) },
                         modifier = modifier,
                     ) {
-                        Text("在浏览器中打开")
+                        Text("在浏览器中打开", textAlign = TextAlign.Center)
                     }
                 } else {
                     Button(
                         onClick = { onOpenWeb(webUrl) },
                         modifier = modifier,
                     ) {
-                        Text("在浏览器中打开")
+                        Text("在浏览器中打开", textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -402,31 +311,59 @@ private fun VideoPosterSurface(
     ) {
         VideoPoster(coverUrl = coverUrl, scrimAlpha = 0.52f)
         content()
-        VideoDismissButton(onDismiss)
+        VideoToolbar(onDismiss)
     }
 }
 
 @Composable
-private fun BoxScope.VideoDismissButton(onDismiss: () -> Unit) {
-    IconButton(
-        onClick = onDismiss,
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End),
-            )
-            .padding(8.dp)
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.56f))
-            .testTag("video-close"),
+private fun BoxScope.VideoToolbar(
+    onDismiss: () -> Unit,
+    visible: Boolean = true,
+    crop: Boolean = false,
+    onToggleCrop: (() -> Unit)? = null,
+) {
+    val side = with(LocalDensity.current) { videoSideInset().toDp() }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier.align(Alignment.TopCenter),
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(120)),
     ) {
-        Icon(
-            imageVector = Icons.Outlined.Close,
-            contentDescription = "关闭视频",
-            tint = Color.White,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(videoInsets().only(WindowInsetsSides.Top))
+                .padding(horizontal = side + 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val button = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.56f))
+            IconButton(onClick = onDismiss, modifier = button.testTag("video-close"), enabled = visible) {
+                Icon(Icons.Outlined.Close, contentDescription = "关闭视频", tint = Color.White)
+            }
+            if (onToggleCrop != null) {
+                IconButton(onClick = onToggleCrop, modifier = button.testTag("video-resize"), enabled = visible) {
+                    Icon(
+                        imageVector = if (crop) Icons.Outlined.FitScreen else Icons.Outlined.AspectRatio,
+                        contentDescription = if (crop) "显示完整画面" else "裁剪并填满屏幕",
+                        tint = Color.White,
+                    )
+                }
+            }
+        }
     }
+}
+
+// Stable insets avoid a jump when controls reappear during the bars' animation.
+@Composable
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+private fun videoInsets() = WindowInsets.safeDrawing.union(WindowInsets.systemBarsIgnoringVisibility)
+
+@Composable
+private fun videoSideInset(): Int {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val safe = videoInsets()
+    return maxOf(safe.getLeft(density, direction), safe.getRight(density, direction))
 }
 
 @Composable
@@ -453,85 +390,80 @@ private fun VideoPoster(
 @Composable
 @OptIn(markerClass = [UnstableApi::class])
 private fun LocalVideoPlayer(
-    lease: VideoFileLease,
+    player: ExoPlayer,
     coverUrl: String?,
     isReady: Boolean,
-    request: VideoPlaybackRequest,
-    sessionOwner: OrderedVideoSessionOwner<ExoPlayer, VideoFileLease>,
-    isCurrent: () -> Boolean,
-    onFirstFrame: () -> Unit,
-    onFailure: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val latestIsCurrent by rememberUpdatedState(isCurrent)
-    val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
-    val latestOnFailure by rememberUpdatedState(onFailure)
-    val player = remember(lease, request) {
-        ExoPlayer.Builder(context).build().apply {
-            addListener(object : Player.Listener {
-                override fun onRenderedFirstFrame() {
-                    if (latestIsCurrent()) latestOnFirstFrame()
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    if (latestIsCurrent()) latestOnFailure()
-                }
-            })
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                true,
-            )
-            setHandleAudioBecomingNoisy(true)
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(lease.file)))
-            prepare()
-            playWhenReady = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        }.also(sessionOwner::attachPlayer)
-    }
-    DisposableEffect(player, lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (shouldPauseVideoForLifecycleEvent(event)) player.pause()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            sessionOwner.releasePlayer(player)
-        }
-    }
-
-    val posterAlpha by animateFloatAsState(
+    val posterAlpha = animateFloatAsState(
         targetValue = if (isReady) 0f else 1f,
         animationSpec = tween(durationMillis = 160),
         label = "video-poster",
     )
+    var crop by rememberSaveable { mutableStateOf(false) }
+    var controlsVisible by remember(player) { mutableStateOf(true) }
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    val side = videoSideInset()
+    val bottom = videoInsets().getBottom(LocalDensity.current)
+    if (isReady && !controlsVisible) HideVideoSystemBars()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
-            factory = { viewContext ->
-                PlayerView(viewContext).apply {
-                    useController = true
+            factory = { context ->
+                PlayerView(context).apply {
                     controllerAutoShow = true
                     controllerHideOnTouch = true
                     controllerShowTimeoutMs = 3_000
                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    this.player = player
+                    setShowPreviousButton(false)
+                    setShowNextButton(false)
+                    setControllerVisibilityListener(
+                        PlayerView.ControllerVisibilityListener { visibility ->
+                            controlsVisible = visibility == View.VISIBLE
+                        },
+                    )
                 }
             },
-            update = {
-                it.player = player
-                it.useController = true
-                if (isReady) it.showController()
+            update = { view ->
+                // Attach once per player. Re-showing the controls on every
+                // recomposition overrides taps and resets the hide timer.
+                if (view.player !== player) view.player = player
+                view.keepScreenOn = playing
+                view.resizeMode = if (crop) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                // The surface stays edge-to-edge. Only the timeline and
+                // buttons avoid display cutouts and system navigation.
+                view.findViewById<View>(androidx.media3.ui.R.id.exo_controller)
+                    ?.setPadding(side, 0, side, bottom)
+                // Bottom padding protects the seek bar but also offsets the
+                // center controls. Anchor them to the picture's true center.
+                view.findViewById<View>(androidx.media3.ui.R.id.exo_center_controls)
+                    ?.translationY = bottom / 2f
+            },
+            onRelease = { view ->
+                view.setControllerVisibilityListener(null as PlayerView.ControllerVisibilityListener?)
+                view.player = null
+                view.keepScreenOn = false
             },
             modifier = Modifier.fillMaxSize().testTag("video-player"),
         )
-        if (posterAlpha > 0f) {
+        if (posterAlpha.value > 0f) {
             VideoPoster(
                 coverUrl = coverUrl,
                 scrimAlpha = 0.44f,
-                modifier = Modifier.graphicsLayer { alpha = posterAlpha },
+                modifier = Modifier.graphicsLayer { alpha = posterAlpha.value },
             )
         }
         if (!isReady) {
@@ -544,46 +476,11 @@ private fun LocalVideoPlayer(
                 Text("正在准备播放", color = Color.White)
             }
         }
-        VideoDismissButton(onDismiss)
-    }
-}
-
-private fun removeStalePlaybackFiles(directory: File) {
-    if (!directory.isDirectory && !directory.mkdirs()) return
-    val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
-    directory.listFiles().orEmpty()
-        .filter { it.isFile && it.lastModified() < cutoff }
-        .forEach(File::delete)
-}
-
-internal class OrderedVideoSessionOwner<Player : Any, Lease : Any>(
-    private val disposePlayer: (Player) -> Unit,
-    private val disposeLease: (Lease) -> Unit,
-) {
-    private var player: Player? = null
-    private var lease: Lease? = null
-
-    fun replaceLease(value: Lease) {
-        release()
-        lease = value
-    }
-
-    fun attachPlayer(value: Player) {
-        if (player === value) return
-        player?.let(disposePlayer)
-        player = value
-    }
-
-    fun releasePlayer(value: Player) {
-        if (player !== value) return
-        disposePlayer(value)
-        player = null
-    }
-
-    fun release() {
-        player?.let(disposePlayer)
-        player = null
-        lease?.let(disposeLease)
-        lease = null
+        VideoToolbar(
+            onDismiss = onDismiss,
+            visible = !isReady || controlsVisible,
+            crop = crop,
+            onToggleCrop = if (isReady) ({ crop = !crop }) else null,
+        )
     }
 }

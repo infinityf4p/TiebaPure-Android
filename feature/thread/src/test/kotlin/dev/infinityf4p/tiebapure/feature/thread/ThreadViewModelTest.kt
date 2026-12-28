@@ -401,6 +401,35 @@ class ThreadViewModelTest {
     }
 
     @Test
+    fun retryAfterFilteredFirstSubpostPageKeepsTheFailedPageNumber() = runTest(dispatcher) {
+        val repository = ControllableThreadRepository()
+        val viewModel = ThreadViewModel(42, repository)
+        runCurrent()
+        repository.threadCalls.single().result.complete(controllableThreadPage(replyId = 2u))
+        advanceUntilIdle()
+        val parent = viewModel.state.value.posts.single()
+        viewModel.openSubposts(parent)
+        runCurrent()
+        val first = controllableSubpostPage(parent, 21u).copy(
+            subposts = emptyList(), hasMore = true, totalPage = 2,
+        )
+        repository.subpostCalls.single().result.complete(first)
+        advanceUntilIdle()
+        viewModel.loadMoreSubposts()
+        runCurrent()
+        repository.subpostCalls.last().result.completeExceptionally(IllegalStateException("网络中断"))
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.subposts?.errorMessage != null)
+        viewModel.retrySubposts()
+        runCurrent()
+        val retried = repository.subpostCalls.last()
+        retried.result.complete(controllableSubpostPage(parent, 31u).copy(currentPage = 2, totalPage = 2))
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), repository.subpostCalls.map { it.page })
+        assertEquals(listOf(31uL), viewModel.state.value.subposts?.items?.map(Subpost::id))
+    }
+
+    @Test
     fun staleSubpostFailureCannotPolluteNewParent() = runTest(dispatcher) {
         val repository = ControllableThreadRepository()
         val viewModel = ThreadViewModel(42, repository)

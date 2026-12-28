@@ -162,9 +162,6 @@ fun ContentComposerRoute(
 @Composable
 fun ContentComposerScreen(
     state: ComposerUiState,
-    submissionCapability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled,
-    modifier: Modifier = Modifier,
-    isReadingImages: Boolean = false,
     onTitleChange: (String) -> Unit,
     onBodyChange: (String) -> Unit,
     onPickImages: () -> Unit,
@@ -180,6 +177,9 @@ fun ContentComposerScreen(
     onDismissError: () -> Unit,
     onAcknowledgeDraftCleanupWarning: () -> Unit,
     onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    submissionCapability: ComposerSubmissionCapability = ComposerSubmissionCapability.Enabled,
+    isReadingImages: Boolean = false,
 ) {
     var showDrafts by remember { mutableStateOf(false) }
     var showEmoticons by remember { mutableStateOf(false) }
@@ -350,7 +350,8 @@ fun ContentComposerScreen(
             dismissButton = { TextButton(onClick = onCancel) { Text("关闭编辑器") } },
         )
     }
-    state.errorMessage?.let { message ->
+    val failure = (state.submission as? ComposerSubmissionState.Failed)?.message
+    (state.errorMessage ?: failure)?.let { message ->
         AlertDialog(
             onDismissRequest = onDismissError,
             title = { Text("无法继续") },
@@ -505,7 +506,7 @@ private fun SubmissionStatus(state: ComposerSubmissionState) {
         is ComposerSubmissionState.Sent -> StatusText("发送成功")
         is ComposerSubmissionState.VerificationRequired -> StatusText("贴吧要求额外安全验证，内容未再次发送。")
         is ComposerSubmissionState.OutcomeUnknown -> Unit
-        is ComposerSubmissionState.Failed -> StatusText(state.message)
+        is ComposerSubmissionState.Failed -> Unit
     }
 }
 

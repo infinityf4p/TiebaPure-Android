@@ -30,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -98,14 +101,21 @@ fun ThreadFavoritesScreen(
             )
         }
         when {
-            state.isInitialLoading -> ReaderStatePane(ReaderState.Loading("正在加载收藏"))
+            state.isInitialLoading || (state.favorites.isEmpty() && state.isBusy) ->
+                ReaderStatePane(ReaderState.Loading("正在加载收藏"))
             state.favorites.isEmpty() && state.errorMessage != null -> ReaderStatePane(
                 ReaderState.Error("收藏加载失败", state.errorMessage),
                 onRetry = onRetry,
             )
-            state.favorites.isEmpty() -> AccountStatePane(
-                ReaderState.Empty(favoriteEmptyState(state).first, favoriteEmptyState(state).second),
-            )
+            state.favorites.isEmpty() -> {
+                val (title, message) = favoriteEmptyState(state)
+                AccountEmptyPane(
+                    title = title,
+                    message = message,
+                    actionLabel = "加载更多收藏".takeIf { state.hasMore },
+                    onAction = onLoadMore.takeIf { state.hasMore },
+                )
+            }
             else -> LazyColumn(Modifier.weight(1f).background(MaterialTheme.colorScheme.background)) {
                 item(key = "favorite-filter") {
                     LibraryFilterRow(
@@ -114,7 +124,8 @@ fun ThreadFavoritesScreen(
                         onSelectedIndex = { onFilterChange(FavoriteProgressFilter.entries[it]) },
                     )
                 }
-                if (state.visibleFavorites.isEmpty()) {
+                val visible = state.visibleFavorites
+                if (visible.isEmpty()) {
                     item(key = "favorite-empty") {
                         LibraryEmptyItem(
                             title = favoriteEmptyState(state).first,
@@ -124,7 +135,7 @@ fun ThreadFavoritesScreen(
                         )
                     }
                 } else {
-                    items(state.visibleFavorites, key = { it.favorite.threadId }) { item ->
+                    items(visible, key = { it.favorite.threadId }) { item ->
                         SelectableLibraryRow(
                             title = item.favorite.title.ifBlank { "无标题" },
                             metadata = listOfNotNull(
@@ -186,6 +197,7 @@ fun BrowsingHistoryRoute(
         viewModel::toggleSelection,
         viewModel::removeSelected,
         viewModel::clear,
+        viewModel::retryRead,
         modifier,
     )
 }
@@ -201,6 +213,7 @@ fun BrowsingHistoryScreen(
     onToggleSelection: (Long) -> Unit,
     onRemoveSelected: () -> Unit,
     onClear: () -> Unit,
+    onRetryRead: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var confirmsDeletion by remember { mutableStateOf(false) }
@@ -218,11 +231,27 @@ fun BrowsingHistoryScreen(
                 searchText = state.searchText,
                 onSearchTextChange = onSearchTextChange,
             )
+            val failure = state.readError ?: state.errorMessage
+            if (failure != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        failure,
+                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (state.readError != null) TextButton(onClick = onRetryRead) { Text("重试") }
+                }
+            }
         }
         when {
-            state.isLoading -> ReaderStatePane(ReaderState.Loading("正在读取浏览历史"))
-            state.entries.isEmpty() && state.errorMessage != null -> ReaderStatePane(
-                ReaderState.Error("历史记录不可用", state.errorMessage),
+            state.entries.isEmpty() && state.isLoading -> ReaderStatePane(ReaderState.Loading("正在读取浏览历史"))
+            state.entries.isEmpty() && state.readError != null -> ReaderStatePane(
+                ReaderState.Error("历史记录不可用", state.readError),
+                onRetry = onRetryRead,
             )
             state.entries.isEmpty() -> AccountStatePane(
                 ReaderState.Empty(historyEmptyState(state).first, historyEmptyState(state).second),
@@ -235,12 +264,13 @@ fun BrowsingHistoryScreen(
                         onSelectedIndex = { onFilterChange(HistoryDateFilter.entries[it]) },
                     )
                 }
-                if (state.visibleEntries.isEmpty()) {
+                val visible = state.visibleEntries
+                if (visible.isEmpty()) {
                     item(key = "history-empty") {
                         LibraryEmptyItem(historyEmptyState(state).first, historyEmptyState(state).second)
                     }
                 } else {
-                    items(state.visibleEntries, key = { it.thread.id }) { entry ->
+                    items(visible, key = { it.thread.id }) { entry ->
                         SelectableLibraryRow(
                             title = entry.thread.title.ifBlank { "无标题" },
                             metadata = listOfNotNull(
@@ -405,6 +435,7 @@ private fun LoginRequiredPane(title: String, message: String, onLogin: () -> Uni
 }
 
 internal fun favoriteEmptyState(state: ThreadFavoritesUiState): Pair<String, String> = when {
+    state.favorites.isEmpty() && state.hasMore && state.nextPage > 1 -> "本页没有可显示的收藏" to "可以继续查看后面的收藏。"
     state.favorites.isEmpty() -> "暂无帖子收藏" to "在帖子页点击右上角的收藏按钮后，会显示在这里。"
     state.searchText.isNotBlank() || state.progressFilter != FavoriteProgressFilter.All ->
         "没有匹配的帖子收藏" to "尝试调整搜索内容或阅读进度筛选。"

@@ -1,21 +1,29 @@
 package dev.infinityf4p.tiebapure.feature.thread
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertAll
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.model.ContentBlock
 import dev.infinityf4p.tiebapure.core.model.Forum
+import dev.infinityf4p.tiebapure.core.model.ImageContent
 import dev.infinityf4p.tiebapure.core.model.Post
 import dev.infinityf4p.tiebapure.core.model.Subpost
 import dev.infinityf4p.tiebapure.core.model.ThreadPage
@@ -61,6 +69,8 @@ class ThreadScreenTest {
 
         composeRule.onNodeWithTag("thread-reply-bar").assertDoesNotExist()
         composeRule.onNodeWithTag("thread-collect-action").assertDoesNotExist()
+        composeRule.onNodeWithTag("thread-reply-settings").assertDoesNotExist()
+        composeRule.onNodeWithText("回帖设置").assertDoesNotExist()
         composeRule.onAllNodesWithTag("thread-metadata-reply", useUnmergedTree = true)
             .assertCountEquals(0)
         composeRule.onAllNodesWithTag("thread-like-action", useUnmergedTree = true)
@@ -71,6 +81,58 @@ class ThreadScreenTest {
             .assertAll(hasClickAction().not())
         composeRule.onAllNodesWithText("北京", substring = true)
             .assertCountEquals(4)
+    }
+
+    @Test
+    fun unnumberedRepliesCanReachTheLastChildAfterAShortFirstPage() {
+        val children = (1..35).map { subpost((4_000 - it).toULong()).copy(floor = 0) }
+        val parent = replyPost(9uL, 9, children.take(4), subpostCount = 35)
+        val loaded = mutableStateOf(false)
+        composeRule.setContent {
+            TiebaPureTheme {
+                val nested = SubpostUiState(
+                    parent = parent,
+                    items = if (loaded.value) children else children.take(29),
+                    currentPage = if (loaded.value) 2 else 1,
+                    hasMore = !loaded.value,
+                    isLoading = false,
+                )
+                TestThreadScreen(
+                    state = threadState(posts = listOf(parent), subposts = nested),
+                    onLoadMoreSubposts = { loaded.value = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("9楼的回复（35条）").assertIsDisplayed()
+        val list = composeRule.onNode(
+            hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("thread-content")).not(),
+        )
+        // Expand the initially half-height sheet before jumping to its end.
+        list.performTouchInput { swipeUp() }
+        list.performScrollToKey("nested-footer")
+        composeRule.onNodeWithText("加载更多回复").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(true, loaded.value) }
+        list.performScrollToKey("nested-footer")
+        composeRule.onNodeWithTag("thread-subpost-body-3965", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("加载更多回复").assertDoesNotExist()
+    }
+
+    @Test
+    fun onlineThreadCanOpenSettingsWithoutEnablingRepliesOrShowingComposer() {
+        var visits = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                TestThreadScreen(
+                    state = threadState(),
+                    capabilities = ThreadCapabilities(canReply = false),
+                    onOpenReplySettings = { visits++ },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("thread-reply-bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("thread-reply-settings").performScrollTo().performClick()
+        composeRule.onNodeWithText("回帖设置").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(2, visits) }
     }
 
     @Test
@@ -190,6 +252,30 @@ class ThreadScreenTest {
     }
 
     @Test
+    fun nestedImageWithMissingCountStillShowsPreviewAndAction() {
+        val image = ContentBlock.Image(ImageContent(null, null, 100, 100, false))
+        val parent = replyPost(2uL, 2, listOf(subpost(21uL).copy(blocks = listOf(image))), subpostCount = 0)
+        composeRule.setContent {
+            TiebaPureTheme { TestThreadScreen(state = threadState(posts = listOf(parent))) }
+        }
+        composeRule.onNodeWithTag("thread-subpost-preview-media", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("查看全部1条回复").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun opensRepliesEvenIfTheServerOmittedPreviews() {
+        val parent = replyPost(2uL, 2, subpostCount = 7)
+        var opened: ULong? = null
+        composeRule.setContent {
+            TiebaPureTheme {
+                TestThreadScreen(state = threadState(posts = listOf(parent)), onOpenSubposts = { opened = it.id })
+            }
+        }
+        composeRule.onNodeWithText("查看全部7条回复").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(parent.id, opened) }
+    }
+
+    @Test
     fun oneNestedReplyCanOpenDetails() = assertNestedRepliesCanOpenDetails(1)
 
     @Test
@@ -273,8 +359,10 @@ private fun TestThreadScreen(
     onLoadMore: () -> Unit = {},
     onRetry: () -> Unit = {},
     onShare: () -> Unit = {},
+    onOpenReplySettings: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     onOpenSubposts: (Post) -> Unit = {},
+    onLoadMoreSubposts: () -> Unit = {},
 ) {
     ThreadScreen(
         state = state,
@@ -290,10 +378,11 @@ private fun TestThreadScreen(
         onUserClick = {},
         onLinkClick = {},
         onShare = onShare,
+        onOpenReplySettings = onOpenReplySettings,
         onSave = onSave,
         onOpenSubposts = onOpenSubposts,
         onCloseSubposts = {},
-        onLoadMoreSubposts = {},
+        onLoadMoreSubposts = onLoadMoreSubposts,
         onRetrySubposts = {},
         onToggleThreadLike = {},
         onTogglePostLike = {},

@@ -1,8 +1,7 @@
 package dev.infinityf4p.tiebapure.core.media
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,14 +54,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -80,15 +77,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import dev.infinityf4p.tiebapure.core.model.ImageContent
+import dev.infinityf4p.tiebapure.core.model.ReaderMediaLoadingPolicy
 import java.io.File
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 typealias ImageSaveAction = suspend (ImageContent, (Float) -> Unit) -> Unit
@@ -120,11 +117,12 @@ fun ImageGallery(
     onDismiss: () -> Unit,
     onDownload: (ImageContent) -> Unit = {},
     saveAction: ImageSaveAction? = null,
+    mediaLoadingPolicy: ReaderMediaLoadingPolicy = ReaderMediaLoadingPolicy.Automatic,
 ) {
     if (images.isEmpty()) return
     val safeInitialPage = ImageGalleryPolicy.clampedPage(initialPage, images.size)
     val context = LocalContext.current.applicationContext
-    val loader = remember(context) { OriginalImageLoader(context) }
+    val loader = remember(context) { OriginalImageLoader.shared(context) }
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = safeInitialPage) { images.size }
     val originalStates = remember(images) { mutableStateMapOf<Int, OriginalImageState>() }
@@ -134,6 +132,7 @@ fun ImageGallery(
     val originalJobs = remember(images) { mutableMapOf<Int, Job>() }
     val saveJobs = remember(images) { mutableMapOf<Int, Job>() }
     var isClosing by remember { mutableStateOf(false) }
+    val visibility = remember { Animatable(1f) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     fun requestDismiss() {
@@ -143,14 +142,54 @@ fun ImageGallery(
 
     LaunchedEffect(isClosing) {
         if (isClosing) {
-            delay(ImageGalleryPolicy.dismissAnimationMillis)
+            // Follow the system duration scale, including disabled animations.
+            visibility.animateTo(0f, tween(ImageGalleryPolicy.dismissAnimationMillis))
             currentOnDismiss()
         }
     }
 
+    suspend fun loadOriginal(page: Int, url: String) {
+        if (originalJobs[page]?.isActive == true || originalStates[page] == OriginalImageState.Ready) return
+        val job = currentCoroutineContext().job
+        originalJobs[page] = job
+        originalStates[page] = OriginalImageState.Loading(0f)
+        try {
+            val file = loader.load(url) { progress ->
+                scope.launch {
+                    if (originalJobs[page] === job && job.isActive) {
+                        originalStates[page] = OriginalImageState.Loading(progress.coerceIn(0f, 1f))
+                    }
+                }
+            }
+            originalFiles[page] = file
+            originalStates[page] = OriginalImageState.Ready
+        } catch (error: CancellationException) {
+            if (originalJobs[page] === job) originalStates.remove(page)
+            throw error
+        } catch (_: Exception) {
+            originalStates[page] = OriginalImageState.Failed(null)
+        } finally {
+            if (originalJobs[page] === job) originalJobs.remove(page)
+        }
+    }
+
+    // Never start full-size downloads for pages composed ahead of a swipe.
+    // Changing the settled page cancels its automatic request. An explicit
+    // retry stays under the user's control, including after a failed load.
+    val settledPage = pagerState.settledPage.coerceIn(images.indices)
+    LaunchedEffect(images, mediaLoadingPolicy, settledPage, isClosing) {
+        if (isClosing) return@LaunchedEffect
+        val url = ImageGalleryPolicy.automaticOriginalUrl(
+            images[settledPage],
+            mediaLoadingPolicy,
+            originalStates[settledPage] ?: OriginalImageState.Preview,
+        ) ?: return@LaunchedEffect
+        loadOriginal(settledPage, url)
+    }
+
     DisposableEffect(images) {
         onDispose {
-            originalJobs.values.forEach(Job::cancel)
+            originalJobs.values.toList().forEach(Job::cancel)
             saveJobs.values.forEach(Job::cancel)
         }
     }
@@ -164,28 +203,18 @@ fun ImageGallery(
             decorFitsSystemWindows = false,
         ),
     ) {
-        GalleryDialogWindowEffect()
+        MediaDialogWindowEffect()
         BackHandler(onBack = ::requestDismiss)
-        val galleryAlpha by animateFloatAsState(
-            targetValue = if (isClosing) 0f else 1f,
-            animationSpec = tween(ImageGalleryPolicy.dismissAnimationMillis.toInt()),
-            label = "image-gallery-alpha",
-        )
-        val galleryScale by animateFloatAsState(
-            targetValue = if (isClosing) 0.98f else 1f,
-            animationSpec = tween(ImageGalleryPolicy.dismissAnimationMillis.toInt()),
-            label = "image-gallery-scale",
-        )
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black)
                 .graphicsLayer {
-                    alpha = galleryAlpha
-                    scaleX = galleryScale
-                    scaleY = galleryScale
+                    alpha = visibility.value
+                    scaleX = 0.98f + 0.02f * alpha
+                    scaleY = scaleX
                 }
+                .background(Color.Black)
                 .semantics { contentDescription = "图片浏览器" }
                 .testTag("image-gallery"),
         ) {
@@ -202,6 +231,7 @@ fun ImageGallery(
             ) { page ->
                 val image = images[page]
                 ZoomableImage(
+                    loader = loader,
                     model = originalFiles[page] ?: ImageGalleryPolicy.previewUrl(image),
                     imageAspectRatio = image.aspectRatio.toFloat(),
                     contentDescription = "图片 ${page + 1}/${images.size}",
@@ -237,27 +267,7 @@ fun ImageGallery(
                 saveAvailable = downloadableImage != null,
                 saveState = saveState,
                 onRequestOriginal = {
-                    if (originalUrl == null) return@GalleryBottomBar
-                    if (originalJobs[currentPage]?.isActive == true) return@GalleryBottomBar
-                    originalJobs[currentPage] = scope.launch {
-                        originalStates[currentPage] = OriginalImageState.Loading(0f)
-                        try {
-                            val file = loader.load(originalUrl) { progress ->
-                                scope.launch {
-                                    if (originalStates[currentPage] is OriginalImageState.Loading) {
-                                        originalStates[currentPage] = OriginalImageState.Loading(
-                                            progress.coerceIn(0f, 1f),
-                                        )
-                                    }
-                                }
-                            }
-                            originalFiles[currentPage] = file
-                            originalStates[currentPage] = OriginalImageState.Ready
-                        } catch (error: Throwable) {
-                            if (error is CancellationException) throw error
-                            originalStates[currentPage] = OriginalImageState.Failed(null)
-                        }
-                    }
+                    if (originalUrl != null) scope.launch { loadOriginal(currentPage, originalUrl) }
                 },
                 onSave = {
                     val safeImage = downloadableImage ?: return@GalleryBottomBar
@@ -292,25 +302,6 @@ fun ImageGallery(
 }
 
 @Composable
-private fun GalleryDialogWindowEffect() {
-    val view = LocalView.current
-    SideEffect {
-        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-        window.statusBarColor = Color.Transparent.toArgb()
-        window.navigationBarColor = Color.Transparent.toArgb()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced = false
-            window.isStatusBarContrastEnforced = false
-        }
-    }
-}
-
-@Composable
 private fun GalleryTopBar(
     currentPage: Int,
     imageCount: Int,
@@ -322,7 +313,7 @@ private fun GalleryTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.66f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -377,7 +368,7 @@ private fun GalleryBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.72f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -542,6 +533,7 @@ private fun SaveImageButton(
 
 @Composable
 private fun ZoomableImage(
+    loader: OriginalImageLoader,
     model: Any?,
     imageAspectRatio: Float,
     contentDescription: String,
@@ -550,8 +542,6 @@ private fun ZoomableImage(
     onScaleChanged: (Float) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current.applicationContext
-    val loader = remember(context) { OriginalImageLoader(context) }
     val scope = rememberCoroutineScope()
     val currentOnScaleChanged by rememberUpdatedState(onScaleChanged)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
@@ -605,21 +595,23 @@ private fun ZoomableImage(
         }
     }
 
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val oldScale = scale
-        val newScale = ImageGalleryGesturePolicy.clampedScale(scale * zoomChange)
-        val scaleRatio = if (oldScale > 0f) newScale / oldScale else 1f
-        val scaledTranslation = Offset(
-            x = translation.x * scaleRatio,
-            y = translation.y * scaleRatio,
+    fun transform(targetScale: Float, focus: Offset, pan: Offset = Offset.Zero) {
+        val newScale = ImageGalleryGesturePolicy.clampedScale(targetScale)
+        val offset = ImageGalleryGesturePolicy.transformedTranslation(
+            translation = translation,
+            oldScale = scale,
+            newScale = newScale,
+            center = Offset(viewport.width / 2f, viewport.height / 2f),
+            centroid = focus,
+            pan = pan,
         )
+        translation = clamp(offset, newScale)
         scale = newScale
         currentOnScaleChanged(newScale)
-        translation = if (ImageGalleryGesturePolicy.isZoomed(newScale)) {
-            clamp(scaledTranslation + panChange, newScale)
-        } else {
-            Offset.Zero
-        }
+    }
+
+    val transformState = rememberTransformableState { centroid, zoomChange, panChange, _ ->
+        transform(scale * zoomChange, centroid, panChange)
     }
 
     Box(
@@ -629,12 +621,6 @@ private fun ZoomableImage(
                 translation = clamp(translation, scale)
             }
             .testTag("image-gallery-image")
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                translationX = translation.x
-                translationY = translation.y
-            }
             .transformable(
                 state = transformState,
                 canPan = { ImageGalleryGesturePolicy.isZoomed(scale) },
@@ -644,25 +630,16 @@ private fun ZoomableImage(
                 detectTapGestures(
                     onTap = { currentOnDismiss() },
                     onDoubleTap = { tap ->
-                        val targetScale = ImageGalleryGesturePolicy.doubleTapScale(scale)
-                        translation = if (ImageGalleryGesturePolicy.isZoomed(targetScale)) {
-                            clamp(
-                                ImageGalleryGesturePolicy.doubleTapTranslation(
-                                    tapX = tap.x,
-                                    tapY = tap.y,
-                                    viewportWidth = viewport.width.toFloat(),
-                                    viewportHeight = viewport.height.toFloat(),
-                                    targetScale = targetScale,
-                                ),
-                                targetScale,
-                            )
-                        } else {
-                            Offset.Zero
-                        }
-                        scale = targetScale
-                        currentOnScaleChanged(scale)
+                        transform(ImageGalleryGesturePolicy.doubleTapScale(scale), tap)
                     },
                 )
+            }
+            // Keep input coordinates in the viewport even when the image is already zoomed.
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = translation.x
+                translationY = translation.y
             }
             .semantics {
                 this.contentDescription = contentDescription
@@ -673,15 +650,11 @@ private fun ZoomableImage(
                 }
                 customActions = listOf(
                     CustomAccessibilityAction("放大图片") {
-                        scale = ImageGalleryGesturePolicy.maximumScale.coerceAtMost(scale * 2f)
-                        translation = clamp(translation, scale)
-                        currentOnScaleChanged(scale)
+                        transform(scale * 2f, Offset.Unspecified)
                         true
                     },
                     CustomAccessibilityAction("缩小图片") {
-                        scale = 1f
-                        translation = Offset.Zero
-                        currentOnScaleChanged(scale)
+                        transform(1f, Offset.Unspecified)
                         true
                     },
                 )
@@ -692,7 +665,7 @@ private fun ZoomableImage(
             AsyncImage(
                 model = resolvedModel,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("image-gallery-bitmap"),
                 contentScale = ContentScale.Fit,
                 onSuccess = { loadState = GalleryImageLoadState.Ready },
                 onError = { loadState = GalleryImageLoadState.Failed },
@@ -705,7 +678,7 @@ private fun ZoomableImage(
             ) {
                 CircularProgressIndicator(
                     progress = { state.progress ?: 0f },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(32.dp).testTag("image-gallery-progress"),
                     color = Color.White,
                     trackColor = Color.White.copy(alpha = 0.2f),
                 )
@@ -736,7 +709,7 @@ private fun ZoomableImage(
 }
 
 internal object ImageGalleryPolicy {
-    const val dismissAnimationMillis = 140L
+    const val dismissAnimationMillis = 140
 
     fun clampedPage(page: Int, imageCount: Int): Int = when {
         imageCount <= 0 -> 0
@@ -746,12 +719,25 @@ internal object ImageGalleryPolicy {
     fun pageKey(image: ImageContent, index: Int): String =
         "$index|${image.originalUrl.orEmpty()}|${image.thumbnailUrl.orEmpty()}"
 
+    private fun isGallerySource(url: String): Boolean =
+        MediaUrlPolicy.isAllowed(url) || OfflineMediaPolicy.isCandidate(url)
+
     fun previewUrl(image: ImageContent): String? =
-        image.thumbnailUrl?.takeIf(MediaUrlPolicy::isAllowed)
-            ?: image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)
+        image.thumbnailUrl?.takeIf(::isGallerySource)
+            ?: image.originalUrl?.takeIf(::isGallerySource)
+
+    fun automaticOriginalUrl(
+        image: ImageContent,
+        policy: ReaderMediaLoadingPolicy,
+        state: OriginalImageState,
+    ): String? {
+        if (policy != ReaderMediaLoadingPolicy.OriginalOnOpen || state != OriginalImageState.Preview) return null
+        // With a single source the gallery already loads that URL.
+        return originalUrl(image)?.takeUnless { it == previewUrl(image) }
+    }
 
     fun originalUrl(image: ImageContent): String? =
-        image.originalUrl?.takeIf(MediaUrlPolicy::isAllowed)
+        image.originalUrl?.takeIf(::isGallerySource)
 
     fun downloadableImage(image: ImageContent): ImageContent? {
         val url = originalUrl(image) ?: previewUrl(image) ?: return null
@@ -829,14 +815,18 @@ internal object ImageGalleryGesturePolicy {
         )
     }
 
-    fun doubleTapTranslation(
-        tapX: Float,
-        tapY: Float,
-        viewportWidth: Float,
-        viewportHeight: Float,
-        targetScale: Float,
-    ): Offset = Offset(
-        x = (viewportWidth / 2f - tapX) * (targetScale - 1f),
-        y = (viewportHeight / 2f - tapY) * (targetScale - 1f),
-    )
+    fun transformedTranslation(
+        translation: Offset,
+        oldScale: Float,
+        newScale: Float,
+        center: Offset,
+        centroid: Offset,
+        pan: Offset,
+    ): Offset {
+        if (!isZoomed(newScale)) return Offset.Zero
+        val ratio = newScale / oldScale
+        // The previous centroid should map to the same point plus this event's pan.
+        val focus = if (centroid.isSpecified) centroid else center
+        return translation * ratio + (center - focus) * (ratio - 1f) + pan
+    }
 }

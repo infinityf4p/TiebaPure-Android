@@ -1,10 +1,70 @@
 package dev.infinityf4p.tiebapure
 
+import dev.infinityf4p.tiebapure.core.data.AppSettings
+import dev.infinityf4p.tiebapure.core.model.Account
 import java.util.TimeZone
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomaticSignPolicyTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun disablingAutomaticSignCancelsTheRemainingQueue() = runTest {
+        val account = MutableStateFlow<Account?>(
+            Account("fixture", "name", "display", "", "sample", "sample", tbs = "test"),
+        )
+        val settings = MutableStateFlow(AppSettings(autoSignEnabled = true))
+        val attempts = mutableListOf<String>()
+        val job = launch {
+            collectAutomaticSign(account, settings) {
+                attempts += "first"
+                delay(350)
+                attempts += "second"
+            }
+        }
+        try {
+            runCurrent()
+            assertEquals(listOf("first"), attempts)
+            settings.value = settings.value.copy(autoSignEnabled = false)
+            runCurrent()
+            delay(500)
+            assertEquals(listOf("first"), attempts)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun switchingLoginStopsOldWorkAndCosmeticChangesDoNotRestartIt() = runTest {
+        val first = Account("first", "name", "display", "", "sample", "sample", tbs = "test")
+        val account = MutableStateFlow<Account?>(first)
+        val settings = MutableStateFlow(AppSettings(autoSignEnabled = true))
+        val attempts = mutableListOf<String>()
+        val job = launch {
+            collectAutomaticSign(account, settings) { current ->
+                attempts += current.id
+                delay(350)
+                attempts += "completed-" + current.id
+            }
+        }
+        try {
+            runCurrent()
+            account.value = first.copy(displayName = "new name")
+            settings.value = settings.value.copy(likingEnabled = true)
+            runCurrent()
+            account.value = first.copy(uid = "second")
+            delay(500)
+            assertEquals(listOf("first", "second", "completed-second"), attempts)
+        } finally {
+            job.cancel()
+        }
+    }
+
     @Test
     fun dayStampUsesTheUsersLocalCalendarDay() {
         val previous = TimeZone.getDefault()

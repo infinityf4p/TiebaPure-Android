@@ -89,22 +89,33 @@ data class Subpost(
     val isLiked: Boolean = false,
 )
 
+interface ReplyPage {
+    val currentPage: Int
+    val totalPage: Int
+    val hasMore: Boolean
+    // The reader can advance past a missing page number. Offline capture
+    // must still distinguish an inferred page from a confirmed one.
+    val pageNumberInferred: Boolean
+}
+
 data class ThreadPage(
     val thread: ThreadSummary,
     val forum: Forum,
     val mainPost: Post?,
     val posts: List<Post>,
-    val currentPage: Int,
-    val totalPage: Int,
-    val hasMore: Boolean,
+    override val currentPage: Int,
+    override val totalPage: Int,
+    override val hasMore: Boolean,
     val mainPostIsSummaryFallback: Boolean = false,
     val isCollected: Boolean = false,
-)
+    override val pageNumberInferred: Boolean = false,
+) : ReplyPage
 
 data class SubpostPage(
     val parentPost: Post,
     val subposts: List<Subpost>,
-    val currentPage: Int,
-    val totalPage: Int,
-    val hasMore: Boolean,
-)
+    override val currentPage: Int,
+    override val totalPage: Int,
+    override val hasMore: Boolean,
+    override val pageNumberInferred: Boolean = false,
+) : ReplyPage

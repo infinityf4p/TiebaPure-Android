@@ -18,6 +18,23 @@ class ExternalNavigationPolicyTest {
     }
 
     @Test
+    fun readerLinksKeepCanonicalForumNamesAndFloorTargets() {
+        val forum = ExternalNavigationDestination.Forum("网吧")
+        assertEquals(forum, parseReaderLink("https://tieba.baidu.com/f?kw=%E7%BD%91%E5%90%A7&ie=utf-8"))
+        assertEquals("forum/网吧", buildExternalNavigationRoute(forum) { it })
+        assertEquals(ExternalNavigationDestination.Thread(7, 42uL), parseReaderLink("https://tieba.baidu.com/p/7?pid=42"))
+        for (url in listOf(
+            "tiebapure://thread/7",
+            "https://tieba.baidu.com.evil.example/p/7",
+            "https://user@tieba.baidu.com/f?kw=foo",
+            "https://tieba.baidu.com:444/f?kw=foo",
+            "https://tieba.baidu.com/f?kw=%2Ffoo",
+            "https://tieba.baidu.com/f?kw=test&kw=wrong",
+            "https://tieba.baidu.com/f?kw=%00",
+        )) assertNull(url, parseReaderLink(url))
+    }
+
+    @Test
     fun rejectsUnsafeOrNonCanonicalWebLinks() {
         listOf(
             "http://tieba.baidu.com/p/42",
@@ -53,6 +70,20 @@ class ExternalNavigationPolicyTest {
             view("tiebapure://search/Compose+Android"),
         )
         assertEquals(ExternalNavigationDestination.Search(null), view("tiebapure://search"))
+    }
+
+    @Test
+    fun keepsFloorTargetsOnWebAndCustomLinksWithoutAllowingArbitraryActions() {
+        val expected = ExternalNavigationDestination.Thread(9734562888L, 152136707565uL)
+        assertEquals(expected, view("tiebapure://thread/9734562888?pid=152136707565"))
+        assertEquals(expected, view("https://tieba.baidu.com/p/9734562888?share=1&post_id=152136707565"))
+        assertEquals(
+            "thread/9734562888?postId=152136707565&initialDestination=",
+            buildExternalNavigationRoute(expected) { it },
+        )
+        for (query in listOf("pid=0", "pid=-1", "pid=9223372036854775808", "pid=3&pid=4", "pid=8&edit=1")) {
+            assertNull(view("tiebapure://thread/1?$query"))
+        }
     }
 
     @Test

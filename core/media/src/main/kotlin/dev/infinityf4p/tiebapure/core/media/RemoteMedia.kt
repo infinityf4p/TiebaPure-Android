@@ -44,6 +44,7 @@ import coil3.compose.AsyncImage
 import dev.infinityf4p.tiebapure.core.model.ImageContent
 import dev.infinityf4p.tiebapure.core.model.VideoContent
 import java.io.File
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun RemoteImage(
@@ -52,12 +53,20 @@ fun RemoteImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
-    val safeUrl = url?.takeIf { MediaUrlPolicy.isAllowed(it) || OfflineMediaPolicy.resolve(it) != null }
     val context = LocalContext.current.applicationContext
-    val loader = remember { OriginalImageLoader(context) }
-    var model by remember(safeUrl) { mutableStateOf<File?>(null) }
-    LaunchedEffect(safeUrl) {
-        model = safeUrl?.let { runCatching { loader.load(it) }.getOrNull() }
+    val loader = remember(context) { OriginalImageLoader.shared(context) }
+    var model by remember(url) { mutableStateOf<File?>(null) }
+    LaunchedEffect(url) {
+        // The loader checks the URL and resolves private files on Dispatchers.IO.
+        model = url?.let {
+            try {
+                loader.load(it)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),

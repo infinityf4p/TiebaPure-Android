@@ -2,8 +2,10 @@ package dev.infinityf4p.tiebapure
 
 import android.content.Context
 import android.net.Uri
-import dev.infinityf4p.tiebapure.core.data.SavedThreadDao
-import dev.infinityf4p.tiebapure.core.data.SavedThreadEntity
+import androidx.core.net.toUri
+import androidx.room.withTransaction
+import dev.infinityf4p.tiebapure.core.data.SavedThreadMetadata
+import dev.infinityf4p.tiebapure.core.data.TiebaPureDatabase
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -20,6 +22,9 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 enum class SavedThreadImportMode { Merge, Replace }
@@ -31,137 +36,143 @@ data class SavedThreadBackupImportResult(
 
 internal class AppSavedThreadBackupService(
     context: Context,
-    private val dao: SavedThreadDao,
+    private val database: TiebaPureDatabase,
     private val mediaStore: AppSavedThreadMediaStore,
 ) {
     private val appContext = context.applicationContext
 
+    private val dao = database.savedThreadDao()
+
     suspend fun export(uriValue: String): Int = withContext(Dispatchers.IO) {
-        val entities = dao.loadAll().take(MAXIMUM_THREADS)
-        check(entities.isNotEmpty()) { "没有可导出的本地帖子。" }
-        val snapshots = entities.associate { entity ->
-            entity.threadId to SavedThreadBlobCodec.decode(entity.snapshotBlob).validated().also {
-                check(it.thread.id == entity.threadId)
+        val rows = dao.metadata().take(MAXIMUM_THREADS)
+        check(rows.isNotEmpty()) { "没有可导出的本地帖子。" }
+        var bytes = rows.sumOf(SavedThreadMetadata::snapshotByteCount)
+        check(bytes <= MAXIMUM_ARCHIVE_BYTES) { "备份内容超过 128 MB，请减少本地帖子后重试。" }
+
+        // Preflight before opening the destination. Retain only the index;
+        // each thread's blob and decoded content can be released immediately.
+        val assets = mutableMapOf<Long, List<String>>()
+        var entryCount = rows.size + 1
+        val items = rows.map { row ->
+            val entity = checkNotNull(dao.load(row.threadId))
+            val snapshot = SavedThreadBlobCodec.decode(entity.snapshotBlob).validated()
+            check(snapshot.thread.id == row.threadId && snapshot.savedAtMilliseconds == row.savedAtMilliseconds) {
+                "本地保存索引与快照不一致。"
             }
-        }
-        var sourceBytes = entities.sumOf { it.snapshotBlob.size.toLong() }
-        snapshots.values.forEach { snapshot ->
-            val directory = mediaStore.threadDirectory(snapshot.thread.id).canonicalFile
-            snapshot.mediaAssets.forEach { asset ->
+            val directory = mediaStore.threadDirectory(row.threadId).canonicalFile
+            assets[row.threadId] = snapshot.mediaAssets.map { asset ->
+                currentCoroutineContext().ensureActive()
                 val file = File(directory, asset.fileName).canonicalFile
                 check(file.parentFile == directory && file.isFile && file.length() == asset.byteCount && sha256(file) == asset.sha256) {
-                    "帖子 ${snapshot.thread.id} 的离线媒体不完整，未导出。"
+                    "帖子 ${row.threadId} 的离线媒体不完整，未导出。"
                 }
-                sourceBytes += file.length()
-                check(sourceBytes <= MAXIMUM_ARCHIVE_BYTES) { "备份内容超过 128 MB，请减少完全离线帖子后重试。" }
-            }
+                bytes += file.length()
+                check(bytes <= MAXIMUM_ARCHIVE_BYTES) { "备份内容超过 128 MB，请减少完全离线帖子后重试。" }
+                check(++entryCount <= MAXIMUM_ENTRIES) { "备份文件条目过多，请减少离线媒体。" }
+                asset.fileName
+            }.sorted()
+            ManifestItem(row.threadId, row.savedAtMilliseconds, sha256(entity.snapshotBlob))
         }
-
-        val manifest = encodeManifest(entities)
-        sourceBytes += manifest.size
-        check(sourceBytes <= MAXIMUM_ARCHIVE_BYTES)
-        val uri = Uri.parse(uriValue)
-        val output = appContext.contentResolver.openOutputStream(uri, "w") ?: error("无法创建备份文件。")
+        val manifest = encodeManifest(items)
+        check(bytes + manifest.size <= MAXIMUM_ARCHIVE_BYTES) { "备份内容超过 128 MB。" }
+        val output = appContext.contentResolver.openOutputStream(uriValue.toUri(), "w") ?: error("无法创建备份文件。")
         output.use { raw ->
             val counting = CountingOutputStream(BufferedOutputStream(raw))
             ZipOutputStream(counting).use { zip ->
                 zip.setLevel(6)
                 zip.writeBytes("manifest.bin", manifest)
-                entities.forEach { entity ->
-                    zip.writeBytes("Threads/${entity.threadId}.blob", entity.snapshotBlob)
-                    val snapshot = checkNotNull(snapshots[entity.threadId])
-                    val directory = mediaStore.threadDirectory(entity.threadId)
-                    snapshot.mediaAssets.sortedBy(SavedThreadMediaAsset::fileName).forEach { asset ->
-                        zip.writeFile("Media/${entity.threadId}/${asset.fileName}", File(directory, asset.fileName))
+                for (item in items) {
+                    val blob = checkNotNull(dao.load(item.threadId)).snapshotBlob
+                    check(sha256(blob) == item.blobSha256) { "备份期间帖子已变更。" }
+                    zip.writeBytes("Threads/${item.threadId}.blob", blob)
+                    val directory = mediaStore.threadDirectory(item.threadId)
+                    for (name in assets.getValue(item.threadId)) {
+                        currentCoroutineContext().ensureActive()
+                        zip.writeFile("Media/${item.threadId}/$name", File(directory, name))
                     }
                 }
             }
             check(counting.count <= MAXIMUM_ARCHIVE_BYTES) { "生成的备份超过 128 MB。" }
         }
-        entities.size
+        items.size
     }
 
-    suspend fun import(uriValue: String, mode: SavedThreadImportMode): SavedThreadBackupImportResult =
-        withContext(Dispatchers.IO) {
-            val temporaryRoot = File(appContext.cacheDir, "saved-thread-import-${UUID.randomUUID()}")
-            check(temporaryRoot.mkdir()) { "无法创建备份导入暂存目录。" }
-            try {
-                val extractedNames = extractArchive(Uri.parse(uriValue), temporaryRoot)
-                val manifestFile = File(temporaryRoot, "manifest.bin")
-                val manifest = decodeManifest(manifestFile.readBytes())
-                val imported = manifest.map { item ->
-                    val blobFile = File(temporaryRoot, "Threads/${item.threadId}.blob")
-                    check(blobFile.isFile && blobFile.length() in 1..MAXIMUM_SNAPSHOT_BYTES) { "备份帖子快照缺失。" }
-                    val blob = blobFile.readBytes()
-                    check(sha256(blob) == item.blobSha256) { "备份帖子快照校验失败。" }
-                    val snapshot = SavedThreadBlobCodec.decode(blob).validated()
-                    check(snapshot.thread.id == item.threadId && snapshot.savedAtMilliseconds == item.savedAtMilliseconds) {
-                        "备份清单与帖子快照不一致。"
-                    }
-                    ImportedThread(item, blob, snapshot)
+    suspend fun import(
+        uriValue: String,
+        mode: SavedThreadImportMode,
+        onCommit: (List<Long>) -> Unit,
+    ): SavedThreadBackupImportResult = withContext(Dispatchers.IO) {
+        val root = File(appContext.cacheDir, "saved-thread-import-${UUID.randomUUID()}")
+        check(root.mkdir()) { "无法创建备份导入暂存目录。" }
+        val transactions = mutableListOf<SavedThreadMediaTransaction>()
+        try {
+            val extracted = extractArchive(uriValue.toUri(), root)
+            val manifestFile = File(root, "manifest.bin")
+            check(manifestFile.length() in 12L..MAXIMUM_MANIFEST_BYTES.toLong()) { "备份清单大小无效。" }
+            val manifest = decodeManifest(manifestFile.readBytes())
+            val selected = selectImports(manifest, mode)
+            val expected = mutableSetOf("manifest.bin")
+            for (item in manifest) {
+                currentCoroutineContext().ensureActive()
+                val (_, snapshot) = item.read(root)
+                expected += "Threads/${item.threadId}.blob"
+                snapshot.mediaAssets.forEach { expected += "Media/${item.threadId}/${it.fileName}" }
+                if (item in selected) {
+                    val directory = File(root, "Media/${item.threadId}").apply { mkdirs() }
+                    transactions += mediaStore.prepareImported(snapshot, directory).transaction
                 }
-                val expectedNames = buildSet {
-                    add("manifest.bin")
-                    imported.forEach { value ->
-                        add("Threads/${value.item.threadId}.blob")
-                        value.snapshot.mediaAssets.forEach { asset ->
-                            add("Media/${value.item.threadId}/${asset.fileName}")
-                        }
+            }
+            check(extracted == expected) { "备份包含缺失或无法识别的文件。" }
+            currentCoroutineContext().ensureActive()
+            // Re-read each checked file inside one transaction instead of
+            // holding every decoded post plus a second copy of every blob.
+            withContext(NonCancellable) {
+                transactions.forEach(SavedThreadMediaTransaction::commit)
+                database.withTransaction {
+                    if (mode == SavedThreadImportMode.Replace) dao.clear()
+                    for (item in selected) {
+                        val (blob, snapshot) = item.read(root)
+                        dao.upsert(snapshot.toEntity(blob))
                     }
-                }
-                check(extractedNames == expectedNames) { "备份包含缺失或无法识别的文件。" }
-
-                val localById = dao.loadAll().associateBy(SavedThreadEntity::threadId)
-                val selected = imported.filter { candidate ->
-                    when (mode) {
-                        SavedThreadImportMode.Replace -> true
-                        SavedThreadImportMode.Merge -> {
-                            val local = localById[candidate.item.threadId]
-                            local == null || candidate.item.savedAtMilliseconds > local.savedAtMilliseconds
-                        }
-                    }
-                }.sortedByDescending { it.item.savedAtMilliseconds }.take(MAXIMUM_THREADS)
-
-                val prepared = mutableListOf<PreparedSavedThreadMedia>()
-                try {
-                    selected.forEach { value ->
-                        val mediaDirectory = File(temporaryRoot, "Media/${value.item.threadId}").apply { mkdirs() }
-                        prepared += mediaStore.prepareImported(value.snapshot, mediaDirectory)
-                    }
-                } catch (error: Throwable) {
-                    prepared.asReversed().forEach { runCatching { it.transaction.rollback() } }
-                    throw error
-                }
-                val transactions = prepared.map(PreparedSavedThreadMedia::transaction)
-                try {
-                    transactions.forEach(SavedThreadMediaTransaction::commit)
-                    val entities = selected.map { value -> value.snapshot.toBackupEntity(value.blob) }
-                    dao.importEntries(entities, replace = mode == SavedThreadImportMode.Replace)
-                } catch (error: Throwable) {
-                    transactions.asReversed().forEach { runCatching { it.rollback() } }
-                    throw error
                 }
                 transactions.forEach { runCatching { it.finish() } }
-                val stored = dao.loadAll()
-                val snapshots = stored.mapNotNull { entity ->
-                    runCatching { SavedThreadBlobCodec.decode(entity.snapshotBlob).validated() }
-                        .getOrNull()?.let { entity.threadId to it }
-                }.toMap()
-                mediaStore.repair(
-                    validThreadIds = stored.map(SavedThreadEntity::threadId).toSet(),
-                    snapshots = snapshots,
-                    textOnlyThreadIds = snapshots
-                        .filterValues { it.mediaMode == SavedThreadMediaMode.TextOnly }
-                        .keys,
-                )
-                SavedThreadBackupImportResult(
-                    importedThreads = selected.size,
-                    skippedThreads = imported.size - selected.size,
-                )
-            } finally {
-                temporaryRoot.deleteRecursively()
+                transactions.clear()
+                onCommit(selected.map(ManifestItem::threadId))
             }
+            SavedThreadBackupImportResult(selected.size, manifest.size - selected.size)
+        } catch (error: Throwable) {
+            transactions.asReversed().forEach { runCatching { it.rollback() } }
+            throw error
+        } finally {
+            root.deleteRecursively()
         }
+    }
+
+    private suspend fun selectImports(
+        manifest: List<ManifestItem>,
+        mode: SavedThreadImportMode,
+    ): Set<ManifestItem> {
+        if (mode == SavedThreadImportMode.Replace) return manifest.toSet()
+        val local = dao.metadata().associate { it.threadId to it.savedAtMilliseconds }
+        val newer = manifest.filter { it.savedAtMilliseconds > (local[it.threadId] ?: 0L) }
+        // Apply the same cap and tie break as the DAO before staging media.
+        val retained = (local + newer.associate { it.threadId to it.savedAtMilliseconds }).entries
+            .sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenByDescending { it.key })
+            .take(MAXIMUM_THREADS).mapTo(mutableSetOf()) { it.key }
+        return newer.filterTo(linkedSetOf()) { it.threadId in retained }
+    }
+
+    private fun ManifestItem.read(root: File): Pair<ByteArray, SavedThreadSnapshot> {
+        val file = File(root, "Threads/$threadId.blob")
+        check(file.isFile && file.length() in 1..MAXIMUM_SNAPSHOT_BYTES) { "备份帖子快照缺失。" }
+        val bytes = file.readBytes()
+        check(sha256(bytes) == blobSha256) { "备份帖子快照校验失败。" }
+        val snapshot = SavedThreadBlobCodec.decode(bytes).validated()
+        check(snapshot.thread.id == threadId && snapshot.savedAtMilliseconds == savedAtMilliseconds) {
+            "备份清单与帖子快照不一致。"
+        }
+        return bytes to snapshot
+    }
 
     private fun extractArchive(uri: Uri, root: File): Set<String> {
         val declaredLength = appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
@@ -195,15 +206,15 @@ internal class AppSavedThreadBackupService(
         return names
     }
 
-    private fun encodeManifest(entities: List<SavedThreadEntity>): ByteArray = ByteArrayOutputStream().use { bytes ->
+    private fun encodeManifest(items: List<ManifestItem>): ByteArray = ByteArrayOutputStream().use { bytes ->
         DataOutputStream(bytes).use { output ->
             output.writeInt(MANIFEST_MAGIC)
             output.writeInt(MANIFEST_VERSION)
-            output.writeInt(entities.size)
-            entities.forEach { entity ->
-                output.writeLong(entity.threadId)
-                output.writeLong(entity.savedAtMilliseconds)
-                output.writeUTF(sha256(entity.snapshotBlob))
+            output.writeInt(items.size)
+            items.forEach { item ->
+                output.writeLong(item.threadId)
+                output.writeLong(item.savedAtMilliseconds)
+                output.writeUTF(item.blobSha256)
             }
         }
         bytes.toByteArray()
@@ -228,7 +239,6 @@ internal class AppSavedThreadBackupService(
     }
 
     private data class ManifestItem(val threadId: Long, val savedAtMilliseconds: Long, val blobSha256: String)
-    private data class ImportedThread(val item: ManifestItem, val blob: ByteArray, val snapshot: SavedThreadSnapshot)
 
     private companion object {
         const val MANIFEST_MAGIC = 0x5450424B
@@ -276,17 +286,3 @@ private fun ZipOutputStream.writeFile(name: String, file: File) {
 
 private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-private fun SavedThreadSnapshot.toBackupEntity(blob: ByteArray) = SavedThreadEntity(
-    threadId = thread.id,
-    title = thread.title.ifBlank { thread.textPreview },
-    authorName = thread.author.resolvedDisplayName,
-    forumName = forum.displayName.ifBlank { forum.name },
-    savedAtMilliseconds = savedAtMilliseconds,
-    snapshotBlob = blob,
-    mediaMode = mediaMode.name,
-    mediaByteCount = mediaAssets.sumOf(SavedThreadMediaAsset::byteCount),
-    newReplyCount = newReplyCount,
-    lastCheckedAtMilliseconds = lastCheckedAtMilliseconds,
-    metadataVersion = 1,
-)

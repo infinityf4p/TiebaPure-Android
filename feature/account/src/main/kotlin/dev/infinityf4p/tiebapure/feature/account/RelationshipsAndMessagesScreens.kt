@@ -46,7 +46,7 @@ fun UserRelationshipsRoute(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    UserRelationshipsScreen(state, viewModel.kind, title, onBack, onOpenUser, viewModel::refresh, viewModel::loadMore, modifier)
+    UserRelationshipsScreen(state, viewModel.kind, title, onBack, onOpenUser, viewModel::retry, viewModel::loadMore, modifier)
 }
 
 @Composable
@@ -63,7 +63,7 @@ fun UserRelationshipsScreen(
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         AccountScreenHeader(title, onBack)
         when {
-            state.isInitialLoading -> AccountStatePane(ReaderState.Loading(if (kind == UserRelationshipKind.Following) "正在加载关注用户" else "正在加载粉丝"))
+            state.users.isEmpty() && state.isBusy -> AccountStatePane(ReaderState.Loading(if (kind == UserRelationshipKind.Following) "正在加载关注用户" else "正在加载粉丝"))
             state.users.isEmpty() && state.errorMessage != null -> AccountStatePane(
                 ReaderState.Error("加载失败", state.errorMessage),
                 onRetry = onRetry,
@@ -81,7 +81,7 @@ fun UserRelationshipsScreen(
                         state.isLoadingMore,
                         state.hasMore,
                         state.errorMessage,
-                        onLoadMore,
+                        if (state.errorMessage == null) onLoadMore else onRetry,
                         completedLabel = "已显示 ${state.users.size} 位用户",
                     )
                 }
@@ -126,7 +126,7 @@ fun MessagesRoute(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    MessagesScreen(state, onBack, onLogin, onOpenMessage, viewModel::selectKind, viewModel::refresh, viewModel::loadMore, modifier)
+    MessagesScreen(state, onBack, onLogin, onOpenMessage, viewModel::selectKind, viewModel::retry, viewModel::loadMore, modifier)
 }
 
 @Composable
@@ -165,7 +165,7 @@ fun MessagesScreen(
         }
         MessageKindPicker(state.kind, onSelectKind)
         when {
-            state.isInitialLoading -> AccountStatePane(ReaderState.Loading("正在加载消息"))
+            state.messages.isEmpty() && state.isBusy -> AccountStatePane(ReaderState.Loading("正在加载消息"))
             state.messages.isEmpty() && state.errorMessage != null -> AccountStatePane(
                 ReaderState.Error("消息加载失败", state.errorMessage),
                 onRetry = onRetry,
@@ -178,7 +178,14 @@ fun MessagesScreen(
             )
             else -> LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 items(state.messages, key = TiebaMessage::id) { message -> MessageRow(message, onOpenMessage) }
-                item { PaginationFooter(state.isLoadingMore, state.hasMore, state.errorMessage, onLoadMore) }
+                item {
+                    PaginationFooter(
+                        state.isLoadingMore,
+                        state.hasMore,
+                        state.errorMessage,
+                        if (state.errorMessage == null) onLoadMore else onRetry,
+                    )
+                }
             }
         }
     }

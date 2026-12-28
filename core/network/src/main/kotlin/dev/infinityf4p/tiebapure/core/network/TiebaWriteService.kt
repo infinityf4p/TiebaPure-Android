@@ -12,10 +12,11 @@ import dev.infinityf4p.tiebapure.core.model.OwnThreadDeletionTarget
 import dev.infinityf4p.tiebapure.core.model.TiebaLikeObjectType
 import dev.infinityf4p.tiebapure.core.model.UserProfileEditRequest
 import dev.infinityf4p.tiebapure.core.model.UserSummary
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Request
@@ -118,7 +119,7 @@ class DefaultTiebaWriteService(
     }
 
     private suspend fun submitThread(account: Account, request: ContentSubmissionRequest): ContentSubmissionReceipt {
-        val tbs = sessions.strictlyRefreshedWebTbs(account)
+        val tbs = sessions.strictlyRefreshedPostingTbs(account)
         val mutation = TiebaMutationHttpRequestFactory.webNewThread(account, tbs, request, requestBuilder, clock.now())
         return decodeFinalSubmission(mutation, targetThreadId = null)
     }
@@ -141,7 +142,7 @@ class DefaultTiebaWriteService(
                 throw ContentSubmissionException.Business(-1, "图片上传失败，请检查网络后重试。")
             }
         }.joinToString("|")
-        val tbs = sessions.strictlyRefreshedWebTbs(account)
+        val tbs = sessions.strictlyRefreshedPostingTbs(account)
         val timestamp = clock.now()
         val mutation = TiebaMutationHttpRequestFactory.webReply(
             account, tbs, request, imageInfo, requestBuilder, timestamp,
@@ -198,9 +199,13 @@ class TiebaAccountWriteGate {
         return try {
             state.operation.withLock { block() }
         } finally {
-            state.admission.withLock {
-                state.active -= 1
-                if (state.active == 0) state.drained.complete(Unit)
+            // A cancelled waiter must still release its admission. Otherwise
+            // invalidateAndDrain can wait forever for an already finished job.
+            withContext(NonCancellable) {
+                state.admission.withLock {
+                    state.active -= 1
+                    if (state.active == 0) state.drained.complete(Unit)
+                }
             }
         }
     }
@@ -233,10 +238,7 @@ class TiebaAccountWriteGate {
         if (account.uid.isBlank() || account.bduss.isBlank() || account.stoken.isBlank()) {
             throw ContentSubmissionException.NotLoggedIn
         }
-        val material = listOf(account.uid, account.bduss, account.stoken)
-            .joinToString(separator = "") { "${it.length}:$it" }
-        return MessageDigest.getInstance("SHA-256").digest(material.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+        return account.sessionIdentity().cacheKey()
     }
 
     private class SessionState {

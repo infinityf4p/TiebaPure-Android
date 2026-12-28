@@ -7,7 +7,20 @@ data class Forum(
     val avatarUrl: String? = null,
     val memberCount: Int = 0,
     val threadCount: Int = 0,
-)
+) {
+    // Protocol names such as 网吧 are identifiers. Only a display-only
+    // fallback may have a suffix that was added by the presentation layer.
+    val routeName: String
+        get() = name.trim().ifEmpty { displayName.trim().removeSuffix("吧").trim() }
+
+    companion object {
+        fun fromName(name: String): Forum = Forum(
+            id = 0,
+            name = name,
+            displayName = if (name.endsWith("吧")) name else "${name}吧",
+        )
+    }
+}
 
 data class ForumInfo(
     val forumId: Long,

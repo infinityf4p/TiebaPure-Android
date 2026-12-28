@@ -108,6 +108,56 @@ class SavedThreadBlobCodecTest {
     }
 
     @Test
+    fun baselineAllowsMissingChildNumberButRejectsInvalidKeysAndParentFloors() {
+        val source = saveSource(replyCount = 1)
+        val reply = source.loadedPosts.single()
+        val child = reply.previewSubposts.single().copy(floor = 0)
+        val visible = reply.copy(previewSubposts = listOf(child))
+        val baseline = savedThreadBaseline(
+            source.copy(page = source.page.copy(posts = listOf(visible)), loadedPosts = listOf(visible)),
+            1_800_000_000_000, SavedThreadMediaMode.TextOnly,
+        ).validated()
+        val saved = baseline.posts.last()
+        assertEquals(listOf(child), saved.subposts)
+        fun invalid(row: SavedThreadPostSnapshot) {
+            assertThrows(IllegalStateException::class.java) {
+                baseline.copy(posts = listOf(baseline.posts.first(), row)).validated()
+            }
+        }
+        invalid(saved.copy(post = reply.copy(floor = 0)))
+        invalid(saved.copy(subposts = listOf(child.copy(floor = -1))))
+        invalid(saved.copy(subposts = listOf(child.copy(id = 0u))))
+    }
+
+    @Test
+    fun singlePageBaselineCountsMainPostAndNestedReplyInReportedTotal() {
+        val source = saveSource(replyCount = 3)
+        fun baseline(page: ThreadPage) = savedThreadBaseline(
+            source.copy(page = page), 1_800_000_000_000, SavedThreadMediaMode.TextOnly,
+        ).validated()
+
+        val page = source.page.copy(totalPage = 1, hasMore = false)
+        val complete = baseline(page)
+        assertFalse(complete.isPartial)
+        assertEquals(1, complete.replyCount)
+        assertEquals(1, complete.subpostCount)
+        assertFalse(baseline(page.copy(thread = page.thread.copy(replyCount = 4))).replyCaptureComplete)
+        assertFalse(baseline(page.copy(currentPage = 2, totalPage = 2)).replyCaptureComplete)
+    }
+
+    @Test
+    fun inferredPageCannotCertifyACompleteOfflineCopy() {
+        val source = saveSource(replyCount = 1)
+        val baseline = savedThreadBaseline(
+            source.copy(page = source.page.copy(pageNumberInferred = true)),
+            1_800_000_000_000,
+            SavedThreadMediaMode.TextOnly,
+        ).validated()
+        assertFalse(baseline.replyCaptureComplete)
+        assertEquals(1, baseline.replyCount)
+    }
+
+    @Test
     fun visibleMainPostWithoutPostIdCanStillBeSaved() {
         val source = saveSource(replyCount = 0).let { original ->
             original.copy(

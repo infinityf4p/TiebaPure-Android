@@ -73,6 +73,17 @@ class AppNavigationPolicyTest {
     }
 
     @Test
+    fun canonicalForumNameSurvivesReadingAndHistory() {
+        val forum = Forum.fromName("网吧")
+        assertEquals("网吧", forum.displayName)
+        assertEquals("forum/网吧", buildForumRoute(forum) { it })
+        val recent = recentForumEntity(forum, visitedAtMilliseconds = 2)
+        assertEquals("网吧", recent?.name)
+        assertEquals("网吧", recent?.normalizedName)
+        assertEquals("摄影吧", Forum.fromName("摄影").displayName)
+    }
+
+    @Test
     fun recentForumPlaceholderPreservesResolvedMetadata() {
         val existing = RecentForumEntity(
             normalizedName = "测试",

@@ -132,7 +132,7 @@ class SecureVoiceAudioDownloadClient internal constructor(
 
     suspend fun download(voice: VoiceContent, onProgress: (Float) -> Unit = {}): VoiceFileLease {
         voice.localUrl?.let { raw ->
-            OfflineMediaPolicy.resolve(raw)?.let { local ->
+            OfflineMediaPolicy.playbackFile(raw, OfflineMediaKind.Voice)?.let { local ->
                 onProgress(1f)
                 return VoiceFileLease(local)
             }

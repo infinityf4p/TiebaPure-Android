@@ -28,7 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -139,7 +139,7 @@ private fun ProfileContent(
         item(key = "profile-header") {
             ProfileHeader(
                 profile,
-                state.isMutatingFollow || state.isFollowOutcomeUnknown,
+                state.canToggleFollow,
                 onToggleFollow,
                 onEditProfile,
                 onOpenRelationship,
@@ -190,8 +190,7 @@ private fun ProfileContent(
                                 {
                                     IconButton(
                                         onClick = { pendingDeleteThreadId = thread.id },
-                                        enabled = state.isDeletingThreadId == null &&
-                                            thread.id !in state.unknownDeletionThreadIds,
+                                        enabled = state.canDelete(thread.id),
                                     ) {
                                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除帖子")
                                     }
@@ -223,7 +222,7 @@ private fun ProfileContent(
             title = { Text("删除帖子") },
             text = { Text("删除后无法恢复，确定删除这条帖子吗？") },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                androidx.compose.material3.TextButton(enabled = state.canDelete(threadId), onClick = {
                     pendingDeleteThreadId = null
                     onDeleteThread(threadId)
                 }) { Text("删除") }
@@ -238,7 +237,7 @@ private fun ProfileContent(
 @Composable
 private fun ProfileHeader(
     profile: UserProfile,
-    isMutatingFollow: Boolean,
+    canToggleFollow: Boolean,
     onToggleFollow: () -> Unit,
     onEditProfile: (UserProfile) -> Unit,
     onOpenRelationship: (Boolean) -> Unit,
@@ -288,7 +287,7 @@ private fun ProfileHeader(
             } else {
                 Button(
                     onClick = onToggleFollow,
-                    enabled = !isMutatingFollow,
+                    enabled = canToggleFollow,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(if (profile.isFollowed) "已关注" else "关注") }
             }
@@ -335,7 +334,7 @@ private fun ProfileMetric(
 
 @Composable
 private fun ProfileTabs(profile: UserProfile, selected: UserProfileTab, onSelect: (UserProfileTab) -> Unit) {
-    TabRow(
+    PrimaryTabRow(
         selectedTabIndex = selected.ordinal,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,

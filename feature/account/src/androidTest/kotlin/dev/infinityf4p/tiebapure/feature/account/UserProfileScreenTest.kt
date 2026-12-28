@@ -1,7 +1,8 @@
 package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -73,6 +74,42 @@ class UserProfileScreenTest {
 
         composeRule.onNodeWithText("测试帖子").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithContentDescription("删除帖子").assertDoesNotExist()
+    }
+
+    @Test
+    fun profileBlocksDeletionUntilOutstandingThreadLoadsFinish() {
+        composeRule.setContent {
+            TiebaPureTheme {
+                UserProfileScreen(
+                    state = profileState(isCurrentUser = true).copy(isLoadingMore = true),
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("删除帖子").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun editorDoesNotOfferToClearASexValueTheServerCannotClear() {
+        var submitted = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                EditProfileScreen(
+                    state = EditProfileUiState(
+                        nickname = "新昵称", introduction = "", sex = UserProfileSex.Female,
+                        initialNickname = "原昵称", initialIntroduction = "", initialSex = UserProfileSex.Female,
+                    ),
+                    onBack = {},
+                    onNicknameChange = {},
+                    onIntroductionChange = {},
+                    onSexChange = {},
+                    onSave = { submitted++ },
+                )
+            }
+        }
+        composeRule.onNodeWithText("不显示").assertDoesNotExist()
+        composeRule.onNodeWithText("保存").performClick()
+        composeRule.runOnIdle { assertEquals(1, submitted) }
     }
 
     @Test

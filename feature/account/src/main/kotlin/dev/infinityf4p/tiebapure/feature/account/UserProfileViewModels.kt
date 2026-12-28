@@ -2,6 +2,7 @@ package dev.infinityf4p.tiebapure.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.OwnThreadDeletionTarget
 import dev.infinityf4p.tiebapure.core.model.ThreadSummary
 import dev.infinityf4p.tiebapure.core.model.UserContentVisibility
@@ -39,6 +40,12 @@ data class UserProfileUiState(
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
+
+    val canToggleFollow: Boolean
+        get() = profile?.isCurrentUser == false && !isRefreshing && !isMutatingFollow && !isFollowOutcomeUnknown
+
+    fun canDelete(threadId: Long): Boolean = profile?.isCurrentUser == true && !isBusy &&
+        isDeletingThreadId == null && threadId in deletionTargets && threadId !in unknownDeletionThreadIds
 }
 
 class UserProfileViewModel internal constructor(
@@ -66,7 +73,8 @@ class UserProfileViewModel internal constructor(
     }
 
     fun refresh() {
-        if (_uiState.value.isBusy) return
+        val state = _uiState.value
+        if (state.isBusy || state.isMutatingFollow || state.isDeletingThreadId != null) return
         val generation = ++requestGeneration
         _uiState.update {
             it.copy(
@@ -79,11 +87,10 @@ class UserProfileViewModel internal constructor(
             try {
                 val profile = repository.loadProfile(user)
                 if (generation != requestGeneration) return@launch
-                _uiState.update { it.copy(profile = profile) }
+                _uiState.update { it.copy(profile = profile, isFollowOutcomeUnknown = false) }
                 val page = repository.loadThreads(user, page = 1)
                 if (generation != requestGeneration) return@launch
                 _uiState.value = _uiState.value.copy(
-                    profile = profile,
                     threads = page.threads.distinctBy(ThreadSummary::id),
                     threadVisibility = page.visibility,
                     deletionTargets = page.deletionTargetsByThreadId.takeIf { profile.isCurrentUser }.orEmpty(),
@@ -92,7 +99,6 @@ class UserProfileViewModel internal constructor(
                     hasMoreThreads = page.hasMore,
                     nextThreadPage = page.currentPage + 1,
                     errorMessage = null,
-                    isFollowOutcomeUnknown = false,
                     unknownDeletionThreadIds = emptySet(),
                 )
             } catch (error: Throwable) {
@@ -111,10 +117,12 @@ class UserProfileViewModel internal constructor(
 
     fun loadMoreThreads() {
         val snapshot = _uiState.value
-        if (snapshot.isBusy || !snapshot.hasMoreThreads || snapshot.threadVisibility == UserContentVisibility.Private) return
+        if (snapshot.isBusy || snapshot.isDeletingThreadId != null || !snapshot.hasMoreThreads ||
+            snapshot.threadVisibility == UserContentVisibility.Private
+        ) return
         val generation = requestGeneration
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
         modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
             runCatching { repository.loadThreads(user, snapshot.nextThreadPage) }
                 .onSuccess { page ->
                     if (generation != requestGeneration) return@onSuccess
@@ -144,7 +152,7 @@ class UserProfileViewModel internal constructor(
     fun toggleFollow() {
         val snapshot = _uiState.value
         val profile = snapshot.profile ?: return
-        if (profile.isCurrentUser || snapshot.isMutatingFollow || snapshot.isFollowOutcomeUnknown) return
+        if (!snapshot.canToggleFollow) return
         val target = !profile.isFollowed
         val optimistic = profile.withFollow(target)
         _uiState.update { it.copy(profile = optimistic, isMutatingFollow = true, actionError = null) }
@@ -183,11 +191,10 @@ class UserProfileViewModel internal constructor(
 
     fun deleteThread(threadId: Long) {
         val state = _uiState.value
-        if (state.profile?.isCurrentUser != true) return
+        if (!state.canDelete(threadId)) return
         val target = state.deletionTargets[threadId]?.takeIf {
             it.threadId == threadId && it.forumId > 0 && it.firstPostId > 0uL && it.forumName.isNotBlank()
         } ?: return
-        if (state.isDeletingThreadId != null || threadId in state.unknownDeletionThreadIds) return
         _uiState.update { it.copy(isDeletingThreadId = threadId, actionError = null) }
         modelScope.launch {
             runCatching { repository.deleteOwnThread(target) }
@@ -233,6 +240,7 @@ data class UserRelationshipsUiState(
     val hasMore: Boolean = true,
     val nextPage: Int = 1,
     val errorMessage: String? = null,
+    val failedOnLoadMore: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
@@ -274,14 +282,18 @@ class UserRelationshipsViewModel internal constructor(
         }
     }
 
+    fun retry() {
+        val state = _uiState.value
+        if (state.isBusy || state.errorMessage == null) return
+        if (state.failedOnLoadMore) loadMore() else refresh()
+    }
+
     fun loadMore() {
         val state = _uiState.value
         if (state.isBusy || !state.hasMore) return
         val generation = requestGeneration
-        modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
-            load(page = state.nextPage, replace = false, generation = generation)
-        }
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        modelScope.launch { load(page = state.nextPage, replace = false, generation = generation) }
     }
 
     private suspend fun load(page: Int, replace: Boolean, generation: Int) {
@@ -310,6 +322,7 @@ class UserRelationshipsViewModel internal constructor(
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = error.accountReadableMessage(),
+                        failedOnLoadMore = !replace,
                     )
                 }
             }
@@ -325,7 +338,7 @@ internal fun UserProfile.withFollow(followed: Boolean): UserProfile {
 }
 
 internal fun mergeProfileThreads(existing: List<ThreadSummary>, incoming: List<ThreadSummary>): List<ThreadSummary> =
-    (existing + incoming).distinctBy(ThreadSummary::id)
+    existing.mergePageBy(incoming, ThreadSummary::id)
 
 internal fun mergeUsers(existing: List<UserSummary>, incoming: List<UserSummary>): List<UserSummary> =
-    (existing + incoming).distinctBy(UserSummary::id)
+    existing.mergePageBy(incoming, UserSummary::id)

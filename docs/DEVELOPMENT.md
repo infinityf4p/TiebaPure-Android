@@ -8,11 +8,19 @@
 
 ## 构建与测试
 
-运行单元测试、Release Lint，并生成 Debug APK、Release APK 和 Release AAB：
+以下命令运行单元测试和 Release Lint，并构建应用及所有模块的设备测试包。
 
 ```bash
-./gradlew test lintRelease assembleDebug assembleRelease bundleRelease
+./gradlew test lintRelease assembleDebug assembleRelease bundleRelease assembleDebugAndroidTest
 ```
+
+CI 会编译所有模块的设备测试。在空白模拟器上执行这些用例时，先用 `adb devices` 确认测试设备，再指定序列号，避免影响日常使用的设备。
+
+```bash
+ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest
+```
+
+普通单元测试默认离线运行。需要额外检查公开接口时可用 `RUN_ANONYMOUS_LIVE_SMOKE=1 ./gradlew :app:testDebugUnitTest`，请求使用游客身份。
 
 主要构建产物：
 

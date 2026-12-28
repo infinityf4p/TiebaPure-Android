@@ -2,6 +2,8 @@ package dev.infinityf4p.tiebapure.feature.forum
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.infinityf4p.tiebapure.core.model.DuplicatePolicy
+import dev.infinityf4p.tiebapure.core.model.mergePageBy
 import dev.infinityf4p.tiebapure.core.model.Forum
 import dev.infinityf4p.tiebapure.core.model.ForumInfo
 import dev.infinityf4p.tiebapure.core.model.ForumMembership
@@ -585,9 +587,5 @@ private fun Forum.withResolvedId(resolvedId: Long): Forum =
 private fun ForumMembership.withFallbackForumId(fallbackForumId: Long): ForumMembership =
     if (forumId > 0) this else copy(forumId = fallbackForumId)
 
-internal fun mergeForumThreads(existing: List<ThreadSummary>, incoming: List<ThreadSummary>): List<ThreadSummary> {
-    val values = LinkedHashMap<Long, ThreadSummary>(existing.size + incoming.size)
-    existing.forEach { values[it.id] = it }
-    incoming.forEach { values[it.id] = it }
-    return values.values.toList()
-}
+internal fun mergeForumThreads(existing: List<ThreadSummary>, incoming: List<ThreadSummary>): List<ThreadSummary> =
+    existing.mergePageBy(incoming, ThreadSummary::id, DuplicatePolicy.Update)

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,6 +16,58 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MeViewModelTest {
+    @Test
+    fun aBrokenOrDelayedHistoryDoesNotHideTheSessionOrStopAccountChanges() = withScope { scope ->
+        val accounts = FakeMeRepository(twoAccountSession())
+        val waitForHistory = CompletableDeferred<Unit>()
+        val repository = object : MeRepository by accounts {
+            override val browsingHistory = flow<List<BrowsingHistoryEntry>> {
+                waitForHistory.await()
+                error("本地历史读取失败")
+            }
+        }
+        val model = MeViewModel(repository, scope)
+        assertEquals("1", model.uiState.value.account?.id)
+        waitForHistory.complete(Unit)
+        model.switchAccount("2")
+        assertEquals("2", model.uiState.value.account?.id)
+        assertEquals(0, model.uiState.value.visibleHistoryCount)
+        assertEquals(listOf("2"), accounts.switchCalls)
+    }
+
+    @Test
+    fun failedSessionCannotLeaveAStaleAccountAvailableForRemoval() = withScope { scope ->
+        val accounts = FakeMeRepository(twoAccountSession())
+        val failSession = CompletableDeferred<Unit>()
+        val repository = object : MeRepository by accounts {
+            override val session = flow {
+                emit(accounts.session.value)
+                failSession.await()
+                error("登录状态读取失败")
+            }
+        }
+        val model = MeViewModel(repository, scope)
+        assertEquals("1", model.uiState.value.account?.id)
+        failSession.complete(Unit)
+        assertTrue(model.uiState.value.loginStatus is AccountLoginStatus.Failed)
+        assertTrue(model.uiState.value.savedAccounts.isEmpty())
+        model.removeAccount("1")
+        assertTrue(accounts.removeCalls.isEmpty())
+    }
+
+    @Test
+    fun cancelledSwitchDoesNotKeepManagementLocked() = withScope { scope ->
+        val accounts = FakeMeRepository(twoAccountSession())
+        val model = MeViewModel(accounts, scope)
+        accounts.switchFailure = kotlinx.coroutines.CancellationException("interrupted")
+        model.switchAccount("2")
+        assertFalse(model.uiState.value.isAccountActionInProgress)
+        assertNull(model.uiState.value.accountActionErrorMessage)
+        accounts.switchFailure = null
+        model.switchAccount("2")
+        assertEquals("2", model.uiState.value.account?.id)
+    }
+
     @Test
     fun constructorPublishesSavedAccountsWithoutCredentials() {
         withScope { scope ->

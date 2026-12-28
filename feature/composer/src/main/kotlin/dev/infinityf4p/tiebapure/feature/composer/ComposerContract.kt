@@ -76,8 +76,10 @@ interface ComposerRepository {
     suspend fun saveDraft(value: ComposerDraft)
     suspend fun loadDraft(accountId: String, targetKey: String): ComposerDraft?
     suspend fun deleteDraft(accountId: String, targetKey: String)
+    /** A missing or replaced draft is already safe to leave alone. */
+    suspend fun cleanupDraftIfRevisionMatches(accountId: String, targetKey: String, storageRevision: String?): Boolean
     fun scheduleDraftCleanup(accountId: String, targetKey: String, storageRevision: String?) = Unit
-    suspend fun submit(request: ContentSubmissionRequest): ComposerSubmissionResult
+    suspend fun submit(accountId: String, request: ContentSubmissionRequest): ComposerSubmissionResult
 }
 
 internal fun composerTargetKey(target: ContentSubmissionTarget): String = listOf(

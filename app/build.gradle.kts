@@ -41,8 +41,8 @@ android {
         applicationId = "dev.infinityf4p.tiebapure"
         minSdk = 23
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.1.1"
+        versionCode = 7
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -99,6 +99,17 @@ kotlin {
     jvmToolchain(17)
 }
 
+// The public smoke test is opt-in. Never reuse a skipped offline result
+// when the caller asks to check the live reader, or vice versa.
+val runAnonymousLiveSmoke = providers.environmentVariable("RUN_ANONYMOUS_LIVE_SMOKE").orNull == "1"
+tasks.withType<Test>().configureEach {
+    inputs.property("runAnonymousLiveSmoke", runAnonymousLiveSmoke)
+    if (runAnonymousLiveSmoke) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("The response comes from a live forum") { true }
+    }
+}
+
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:network"))
@@ -128,7 +139,13 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.espresso.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

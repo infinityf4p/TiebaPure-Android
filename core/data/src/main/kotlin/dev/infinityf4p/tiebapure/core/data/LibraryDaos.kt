@@ -65,8 +65,10 @@ abstract class BrowsingHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun insert(entity: BrowsingHistoryEntity)
 
-    @Query("DELETE FROM browsing_history WHERE thread_id = :threadId")
-    abstract suspend fun remove(threadId: Long)
+    // History is limited to 500 rows. Delete the selected IDs in a single
+    // statement so an interrupted operation cannot commit just a prefix.
+    @Query("DELETE FROM browsing_history WHERE thread_id IN (:threadIds)")
+    abstract suspend fun removeEntries(threadIds: Set<Long>)
 
     @Query("DELETE FROM browsing_history")
     abstract suspend fun clear()
@@ -161,8 +163,17 @@ abstract class SearchHistoryDao {
 
 @Dao
 abstract class SavedThreadDao {
-    @Query("SELECT thread_id, title, author_name, forum_name, saved_at_ms, media_mode, media_byte_count, new_reply_count, last_checked_at_ms, length(snapshot_blob) AS snapshot_byte_count FROM saved_threads ORDER BY saved_at_ms DESC")
+    @Query("SELECT EXISTS(SELECT 1 FROM saved_threads WHERE thread_id = :threadId)")
+    abstract fun observeIsSaved(threadId: Long): Flow<Boolean>
+
+    @Query(METADATA + " ORDER BY saved_at_ms DESC, thread_id DESC")
     abstract fun observeAll(): Flow<List<SavedThreadMetadata>>
+
+    @Query(METADATA + " ORDER BY saved_at_ms DESC, thread_id DESC")
+    abstract suspend fun metadata(): List<SavedThreadMetadata>
+
+    @Query(METADATA + " WHERE thread_id = :threadId")
+    abstract suspend fun metadata(threadId: Long): SavedThreadMetadata?
 
     @Query("SELECT thread_id FROM saved_threads")
     abstract suspend fun threadIds(): List<Long>
@@ -170,17 +181,53 @@ abstract class SavedThreadDao {
     @Query("SELECT thread_id FROM saved_threads WHERE media_mode = :mediaMode")
     abstract suspend fun threadIdsWithMediaMode(mediaMode: String): List<Long>
 
-    @Query("SELECT * FROM saved_threads ORDER BY saved_at_ms DESC")
-    abstract suspend fun loadAll(): List<SavedThreadEntity>
+    @Transaction
+    open suspend fun loadAll(): List<SavedThreadEntity> = metadata().map { readSnapshot(it) }
 
-    @Query("SELECT * FROM saved_threads WHERE thread_id IN (:threadIds)")
-    abstract suspend fun load(threadIds: Collection<Long>): List<SavedThreadEntity>
+    @Transaction
+    open suspend fun load(threadIds: Collection<Long>): List<SavedThreadEntity> =
+        threadIds.distinct().mapNotNull { id -> metadata(id)?.let { readSnapshot(it) } }
 
-    @Query("SELECT * FROM saved_threads WHERE metadata_version < :currentVersion")
-    abstract suspend fun loadNeedingMetadataRepair(currentVersion: Int): List<SavedThreadEntity>
+    @Transaction
+    open suspend fun loadNeedingMetadataRepair(currentVersion: Int): List<SavedThreadEntity> =
+        metadata().filter { it.metadataVersion < currentVersion }.map { readSnapshot(it) }
 
-    @Query("SELECT * FROM saved_threads WHERE thread_id = :threadId LIMIT 1")
-    abstract suspend fun load(threadId: Long): SavedThreadEntity?
+    @Transaction
+    open suspend fun load(threadId: Long): SavedThreadEntity? = metadata(threadId)?.let { readSnapshot(it) }
+
+    @Query("SELECT substr(snapshot_blob, :start, :count) FROM saved_threads WHERE thread_id = :threadId")
+    protected abstract suspend fun readChunk(threadId: Long, start: Int, count: Int): ByteArray
+
+    // A single valid snapshot can exceed Android's CursorWindow. Read the
+    // metadata and one-based SQLite blob slices in the same transaction.
+    private suspend fun readSnapshot(row: SavedThreadMetadata): SavedThreadEntity {
+        check(row.snapshotByteCount in 1L..MAXIMUM_SNAPSHOT_BYTES.toLong()) { "本地帖子快照长度无效。" }
+        val size = row.snapshotByteCount.toInt()
+        val first = readChunk(row.threadId, 1, minOf(size, CHUNK_BYTES))
+        check(first.size == minOf(size, CHUNK_BYTES)) { "本地帖子快照内容不完整。" }
+        val blob = if (first.size == size) first else first.copyOf(size)
+        var offset = first.size
+        while (offset < size) {
+            val count = minOf(CHUNK_BYTES, size - offset)
+            val chunk = readChunk(row.threadId, offset + 1, count)
+            check(chunk.size == count) { "本地帖子快照内容不完整。" }
+            chunk.copyInto(blob, destinationOffset = offset)
+            offset += count
+        }
+        return SavedThreadEntity(
+            threadId = row.threadId,
+            title = row.title,
+            authorName = row.authorName,
+            forumName = row.forumName,
+            savedAtMilliseconds = row.savedAtMilliseconds,
+            snapshotBlob = blob,
+            mediaMode = row.mediaMode,
+            mediaByteCount = row.mediaByteCount,
+            newReplyCount = row.newReplyCount,
+            lastCheckedAtMilliseconds = row.lastCheckedAtMilliseconds,
+            metadataVersion = row.metadataVersion,
+        )
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun insert(entity: SavedThreadEntity)
@@ -191,7 +238,7 @@ abstract class SavedThreadDao {
     @Query("DELETE FROM saved_threads")
     abstract suspend fun clear()
 
-    @Query("DELETE FROM saved_threads WHERE thread_id NOT IN (SELECT thread_id FROM saved_threads ORDER BY saved_at_ms DESC LIMIT :limit)")
+    @Query("DELETE FROM saved_threads WHERE thread_id NOT IN (SELECT thread_id FROM saved_threads ORDER BY saved_at_ms DESC, thread_id DESC LIMIT :limit)")
     protected abstract suspend fun prune(limit: Int)
 
     @Query("UPDATE saved_threads SET media_mode = :mediaMode, media_byte_count = :mediaByteCount, new_reply_count = :newReplyCount, last_checked_at_ms = :lastCheckedAtMilliseconds, metadata_version = :metadataVersion WHERE thread_id = :threadId")
@@ -250,7 +297,14 @@ abstract class SavedThreadDao {
     }
 
     private companion object {
+        // Older versions copied the entire post body into title for titleless
+        // threads. Bound the list projection even when reading those old rows.
+        const val METADATA = "SELECT thread_id, substr(title, 1, 512) AS title, " +
+            "substr(author_name, 1, 512) AS author_name, substr(forum_name, 1, 512) AS forum_name, saved_at_ms, " +
+            "media_mode, media_byte_count, new_reply_count, last_checked_at_ms, metadata_version, " +
+            "length(snapshot_blob) AS snapshot_byte_count FROM saved_threads"
         const val MAXIMUM_SNAPSHOT_BYTES = 16 * 1_024 * 1_024
+        const val CHUNK_BYTES = 256 * 1_024
     }
 }
 

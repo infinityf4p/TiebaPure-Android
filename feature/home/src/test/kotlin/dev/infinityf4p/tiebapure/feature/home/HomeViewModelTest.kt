@@ -78,6 +78,27 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun coldStartKeepsFirstPageOnSecondPageFailureAndRetriesFromPageTwo() = runTest(dispatcher) {
+        val repository = ControllableHomeRepository()
+        val viewModel = HomeViewModel(repository)
+        runCurrent()
+        repository.calls.single().result.complete(homePage(threadId = 1, hasMore = true))
+        runCurrent()
+        repository.calls.last().result.completeExceptionally(IllegalStateException("second page failed"))
+        advanceUntilIdle()
+
+        assertEquals(listOf(1L), viewModel.uiState.value.threads.map(ThreadSummary::id))
+        assertEquals(2, viewModel.uiState.value.nextPage)
+        assertEquals(null, viewModel.uiState.value.errorMessage)
+        viewModel.loadMore()
+        runCurrent()
+        assertEquals(listOf(1, 2, 2), repository.calls.map(ControllableHomeRepository.Call::page))
+        repository.calls.last().result.complete(homePage(threadId = 2, currentPage = 2, hasMore = false))
+        advanceUntilIdle()
+        assertEquals(listOf(1L, 2L), viewModel.uiState.value.threads.map(ThreadSummary::id))
+    }
+
+    @Test
     fun secondRefreshPageFailureKeepsCachedThreadsAndRetriesBothPages() = runTest(dispatcher) {
         val repository = ControllableHomeRepository()
         val viewModel = HomeViewModel(repository)

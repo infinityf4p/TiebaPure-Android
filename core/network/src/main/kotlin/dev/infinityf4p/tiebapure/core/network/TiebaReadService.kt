@@ -77,7 +77,7 @@ class DefaultTiebaReadService(
     }
 
     override suspend fun forumInfo(forumName: String): ForumInfo {
-        val name = forumName.trim().removeSuffix("吧").trim()
+        val name = forumName.trim()
         if (name.isEmpty()) throw TiebaMutationException.InvalidForumName
         val request = TiebaReadRequestFactory.forumInfo(name, requestBuilder)
         return TiebaJsonMapper.forumInfo(transport.text(request))
@@ -92,8 +92,10 @@ class DefaultTiebaReadService(
             protoFactory.threadPage(account, threadId, page, forumId, postId, onlyThreadAuthor, sort),
             account,
             includeStoken = true,
+            headers = mapOf("User-Agent" to "tieba/${TiebaClientVersion.ThreadRead.value}"),
         )
-        return TiebaProtoMapper.threadPage(transport.protobuf(request, PbPageResponseOuterClass.PbPageResponse.parser()))
+        val response = transport.protobuf(request, PbPageResponseOuterClass.PbPageResponse.parser())
+        return TiebaProtoMapper.threadPage(response, requestedPage = page)
     }
 
     override suspend fun subposts(
@@ -104,9 +106,10 @@ class DefaultTiebaReadService(
             protoFactory.subposts(account, threadId, postId, forumId, page, subpostId),
             account,
             includeStoken = false,
+            headers = mapOf("User-Agent" to "tieba/${TiebaClientVersion.ThreadRead.value}"),
         )
         val response = transport.protobuf(request, PbFloorResponseOuterClass.PbFloorResponse.parser())
-        return TiebaProtoMapper.subposts(response, threadId, page)
+        return TiebaProtoMapper.subposts(response, threadId, postId, page)
     }
 
     override suspend fun searchThreads(

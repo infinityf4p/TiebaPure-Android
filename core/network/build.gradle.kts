@@ -12,7 +12,7 @@ dependencies {
     api(platform(libs.okhttp.bom))
     api(libs.okhttp)
     implementation(libs.kotlinx.coroutines.core)
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.protobuf.java.lite)
 
     testImplementation(kotlin("test"))

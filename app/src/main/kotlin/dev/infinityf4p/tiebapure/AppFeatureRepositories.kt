@@ -110,7 +110,7 @@ class AppFeatureRepositories(
         }
 
         override suspend fun removeRecent(forum: Forum) {
-            database.recentForumDao().remove(forum.name.trim().removeSuffix("吧").trim().lowercase())
+            database.recentForumDao().remove(forum.routeName.lowercase())
         }
 
         override suspend fun clearRecent() = database.recentForumDao().clear()
@@ -122,7 +122,7 @@ class AppFeatureRepositories(
 
         override suspend fun resolveForumId(forum: Forum): Long =
             forum.id.takeIf { it > 0 }
-                ?: accountRepository.resolveForumId(forum.name.trim().removeSuffix("吧").trim())
+                ?: accountRepository.resolveForumId(forum.routeName)
 
         override suspend fun forumMembership(forum: Forum): ForumMembership {
             val forumId = resolveForumId(forum)
@@ -360,7 +360,7 @@ class AppFeatureRepositories(
     fun contentSubmissionTarget(threadId: Long, reply: ThreadReplyTarget): ContentSubmissionTarget? {
         val page = threadPagesById[threadId] ?: return null
         val forumId = page.forum.id.takeIf { it > 0 } ?: forumIdsByThread[threadId] ?: return null
-        val forumName = page.forum.name.trim().removeSuffix("吧").trim().takeIf(String::isNotEmpty) ?: return null
+        val forumName = page.forum.routeName.takeIf(String::isNotEmpty) ?: return null
         return when (reply) {
             ThreadReplyTarget.Thread -> ContentSubmissionTarget(
                 kind = ContentSubmissionKind.ThreadReply,
@@ -472,17 +472,14 @@ internal fun recentForumEntity(
     existing: RecentForumEntity? = null,
     visitedAtMilliseconds: Long,
 ): RecentForumEntity? {
-    val name = forum.name.trim().removeSuffix("吧").trim()
-        .ifEmpty { forum.displayName.trim().removeSuffix("吧").trim() }
-        .takeIf(String::isNotEmpty)
-        ?: return null
+    val name = forum.routeName.takeIf(String::isNotEmpty) ?: return null
     return RecentForumEntity(
         normalizedName = name.lowercase(),
         forumId = forum.id.takeIf { it > 0 } ?: existing?.forumId ?: 0,
         name = name,
         displayName = forum.displayName.takeIf(String::isNotBlank)
             ?: existing?.displayName?.takeIf(String::isNotBlank)
-            ?: "${name}吧",
+            ?: Forum.fromName(name).displayName,
         avatarUrl = forum.avatarUrl?.takeIf(String::isNotBlank) ?: existing?.avatarUrl,
         visitedAtMilliseconds = visitedAtMilliseconds,
     )

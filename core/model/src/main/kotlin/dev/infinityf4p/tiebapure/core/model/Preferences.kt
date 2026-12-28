@@ -57,6 +57,7 @@ enum class ReaderMediaLoadingPolicy {
     Automatic,
     DataSaving,
     Manual,
+    OriginalOnOpen,
 }
 
 data class ReadingPreferences(

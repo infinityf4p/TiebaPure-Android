@@ -17,18 +17,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.infinityf4p.tiebapure.core.model.UserProfile
 import dev.infinityf4p.tiebapure.core.model.UserProfileSex
 
 @Composable
 fun EditProfileRoute(
     viewModel: EditProfileViewModel,
     onBack: () -> Unit,
-    onSaved: (UserProfile) -> Unit,
+    onSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    state.savedProfile?.let { profile -> LaunchedEffect(profile) { onSaved(profile) } }
+    LaunchedEffect(state.saved) { if (state.saved) onSaved() }
     EditProfileScreen(
         state = state,
         onBack = onBack,
@@ -87,6 +86,7 @@ fun EditProfileScreen(
                         UserProfileSex.Male to "男",
                         UserProfileSex.Female to "女",
                     ).forEach { (sex, title) ->
+                        if (sex == UserProfileSex.Unspecified && state.initialSex != sex) return@forEach
                         FilterChip(
                             selected = state.sex == sex,
                             onClick = { onSexChange(sex) },

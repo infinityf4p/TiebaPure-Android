@@ -34,10 +34,10 @@ data class SessionExpirationNotice(
 
 class SessionExpirationCoordinator(
     private val currentAccount: () -> Account?,
-    private val logOut: suspend (Account) -> Unit,
+    private val logOut: suspend (Account) -> Boolean,
 ) {
     private val mutex = Mutex()
-    private val handledSessions = linkedSetOf<AccountSessionIdentity>()
+    private val inFlight = mutableSetOf<AccountSessionIdentity>()
     private val mutableNotice = MutableStateFlow<SessionExpirationNotice?>(null)
     private var nextNoticeId = 0L
 
@@ -46,21 +46,33 @@ class SessionExpirationCoordinator(
     suspend fun report(account: Account) = withContext(NonCancellable) {
         val identity = account.sessionIdentity()
         val shouldHandle = mutex.withLock {
-            currentAccount()?.sessionIdentity() == identity && handledSessions.add(identity)
+            currentAccount()?.sessionIdentity() == identity && inFlight.add(identity)
         }
         if (!shouldHandle) return@withContext
 
-        val message = runCatching { logOut(account) }
-            .fold(
-                onSuccess = { "登录状态已失效，已退出当前账号，请重新登录。" },
-                onFailure = { "登录状态已失效，本机登录信息已清除，请重新登录。" },
-            )
-        mutex.withLock {
-            nextNoticeId += 1
-            mutableNotice.value = SessionExpirationNotice(nextNoticeId, message)
-            while (handledSessions.size > 8) {
-                handledSessions.remove(handledSessions.first())
+        try {
+            val removed = try {
+                logOut(account)
+            } catch (_: Exception) {
+                // The vault may have rejected a change and retained the
+                // original account. Do not claim that its data was deleted.
+                null
             }
+            if (removed == false) return@withContext
+            mutex.withLock {
+                val active = currentAccount()
+                val message = when {
+                    removed == null -> "登录状态已失效，清理登录信息未完成，请检查账号状态后重试。"
+                    active == null -> "登录状态已失效，已退出当前账号，请重新登录。"
+                    active.sessionIdentity() == identity -> return@withLock
+                    else -> "原账号登录状态已失效，已切换到其他账号。"
+                }
+                mutableNotice.value = SessionExpirationNotice(++nextNoticeId, message)
+            }
+        } finally {
+            // Coalesce concurrent reports only. A failed logout or a later
+            // login with the same cookies must be able to expire again.
+            mutex.withLock { inFlight.remove(identity) }
         }
     }
 

@@ -2,6 +2,8 @@ package dev.infinityf4p.tiebapure
 
 import dev.infinityf4p.tiebapure.core.data.AccountCredentialState
 import dev.infinityf4p.tiebapure.core.model.Account
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppAccountSessionControllerTest {
+    @Test
+    fun profileChangesRequireTheOriginalOwnerAndSession() {
+        val first = account("1")
+        requireProfileOwner(first, first.copy(displayName = "Changed"), 1)
+        assertTrue(runCatching { requireProfileOwner(null, first, 1) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, first, 2) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, account("2"), 1) }.isFailure)
+        assertTrue(runCatching { requireProfileOwner(first, first.copy(stoken = "new"), 1) }.isFailure)
+    }
+
     @Test
     fun addingAndSwitchingAccountsDrainsPreviousSession() = runTest {
         val first = account("1")
@@ -89,6 +101,62 @@ class AppAccountSessionControllerTest {
 
         assertEquals(second, controller.account.value)
         assertEquals(listOf(second, first), controller.accounts.value)
+    }
+
+    @Test
+    fun cancellationWhileDrainingRestoresTheStillSelectedAccount() = runTest {
+        val first = account("1")
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val active = mutableSetOf(first.id)
+        var persisted = false
+        val controller = AppAccountSessionController(
+            initialState = AccountCredentialState().addOrReplace(first),
+            saveState = { persisted = true },
+            clearState = { persisted = true },
+            activateSession = { active.add(it.id) },
+            invalidateAndDrain = {
+                active.remove(it.id)
+                started.complete(Unit)
+                finish.await()
+            },
+        )
+        val switch = async { controller.addOrReplace(account("2"), expectedCurrent = first) }
+        started.await()
+        switch.cancel()
+        finish.complete(Unit)
+        switch.join()
+        assertFalse(persisted)
+        assertEquals(first, controller.account.value)
+        assertEquals(setOf(first.id), active)
+    }
+
+    @Test
+    fun cancellationDuringStorageCommitKeepsMemoryAndDiskInSync() = runTest {
+        val first = account("1")
+        val second = account("2")
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var disk = AccountCredentialState().addOrReplace(first)
+        val controller = AppAccountSessionController(
+            initialState = disk,
+            saveState = {
+                disk = it
+                started.complete(Unit)
+                finish.await()
+            },
+            clearState = { error("unexpected clear") },
+            activateSession = {},
+            invalidateAndDrain = {},
+        )
+        val switch = async { controller.addOrReplace(second, expectedCurrent = first) }
+        started.await()
+        switch.cancel()
+        finish.complete(Unit)
+        switch.join()
+        assertEquals(second, disk.activeAccount)
+        assertEquals(disk.activeAccount, controller.account.value)
+        assertEquals(disk.accounts, controller.accounts.value)
     }
 
     @Test

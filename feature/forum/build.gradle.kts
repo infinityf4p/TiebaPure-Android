@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "dev.infinityf4p.tiebapure.feature.forum"
     compileSdk = 36
+    testOptions.targetSdk = compileSdk
     buildToolsVersion = "36.0.0"
     defaultConfig {
         minSdk = 23
@@ -36,7 +37,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(kotlin("test"))
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)

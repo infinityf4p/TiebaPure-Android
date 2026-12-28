@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -52,14 +51,16 @@ class MeViewModel internal constructor(
 
     init {
         modelScope.launch {
-            combine(repository.session, repository.browsingHistory) { session, history ->
-                session to history
-            }.catch { error ->
+            repository.session.catch { error ->
                 if (error is CancellationException) throw error
                 _uiState.update {
-                    it.copy(loginStatus = AccountLoginStatus.Failed(error.accountReadableMessage()))
+                    it.copy(
+                        loginStatus = AccountLoginStatus.Failed(error.accountReadableMessage()),
+                        savedAccounts = emptyList(),
+                        maximumSavedAccountCount = 0,
+                    )
                 }
-            }.collect { (session, history) ->
+            }.collect { session ->
                 _uiState.update {
                     it.copy(
                         loginStatus = session.activeAccount
@@ -67,78 +68,67 @@ class MeViewModel internal constructor(
                             ?: AccountLoginStatus.LoggedOut,
                         savedAccounts = session.savedAccounts,
                         maximumSavedAccountCount = session.maximumSavedAccountCount,
-                        visibleHistoryCount = history.size,
                     )
                 }
             }
         }
-    }
-
-    fun logout() {
-        if (_uiState.value.isAccountActionInProgress) return
-        _uiState.update { it.copy(isLoggingOut = true, accountActionErrorMessage = null) }
+        // History is an optional badge. A delayed or broken Room query must
+        // never hide the account switcher or terminate session observation.
         modelScope.launch {
-            runCatching { repository.logout() }
-                .onSuccess {
-                    _uiState.update { it.copy(isLoggingOut = false) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            isLoggingOut = false,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
+            repository.browsingHistory.catch { error ->
+                if (error is CancellationException) throw error
+                emit(emptyList())
+            }.collect { history ->
+                _uiState.update { it.copy(visibleHistoryCount = history.size) }
+            }
         }
     }
+
+    fun logout() = runAccountAction(loggingOut = true) { repository.logout() }
 
     fun switchAccount(accountId: String) {
-        val snapshot = _uiState.value
-        if (snapshot.isAccountActionInProgress) return
-        if (snapshot.savedAccounts.none { it.id == accountId && !it.isActive }) return
-        _uiState.update {
-            it.copy(switchingAccountId = accountId, accountActionErrorMessage = null)
-        }
-        modelScope.launch {
-            runCatching { repository.switchAccount(accountId) }
-                .onSuccess {
-                    _uiState.update { it.copy(switchingAccountId = null) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            switchingAccountId = null,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
-        }
+        if (_uiState.value.savedAccounts.none { it.id == accountId && !it.isActive }) return
+        runAccountAction(switchingId = accountId) { repository.switchAccount(accountId) }
     }
 
     fun removeAccount(accountId: String) {
-        val snapshot = _uiState.value
-        if (snapshot.isAccountActionInProgress) return
-        if (snapshot.savedAccounts.none { it.id == accountId }) return
+        if (_uiState.value.savedAccounts.none { it.id == accountId }) return
+        runAccountAction(removingId = accountId) { repository.removeAccount(accountId) }
+    }
+
+    private fun runAccountAction(
+        loggingOut: Boolean = false,
+        switchingId: String? = null,
+        removingId: String? = null,
+        action: suspend () -> Unit,
+    ) {
         _uiState.update {
-            it.copy(removingAccountId = accountId, accountActionErrorMessage = null)
+            if (it.isAccountActionInProgress) return
+            it.copy(
+                isLoggingOut = loggingOut,
+                switchingAccountId = switchingId,
+                removingAccountId = removingId,
+                accountActionErrorMessage = null,
+            )
         }
         modelScope.launch {
-            runCatching { repository.removeAccount(accountId) }
-                .onSuccess {
-                    _uiState.update { it.copy(removingAccountId = null) }
+            var failure: String? = null
+            try {
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failure = error.accountReadableMessage()
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isLoggingOut = false,
+                        switchingAccountId = null,
+                        removingAccountId = null,
+                        accountActionErrorMessage = failure,
+                    )
                 }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            removingAccountId = null,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
+            }
         }
     }
 
@@ -148,10 +138,15 @@ class MeViewModel internal constructor(
 }
 
 data class LoginUiState(
+    val attempt: LoginAttempt = LoginAttempt(),
     val isValidating: Boolean = false,
     val errorMessage: String? = null,
     val account: Account? = null,
-)
+    val validationError: String? = null,
+) {
+    val acceptsWebCallbacks: Boolean
+        get() = !isValidating && account == null && validationError == null
+}
 
 class LoginViewModel(
     private val repository: LoginRepository,
@@ -159,22 +154,38 @@ class LoginViewModel(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
-    fun complete(cookies: BaiduLoginCookies) {
-        if (_uiState.value.isValidating || _uiState.value.account != null) return
-        viewModelScope.launch {
-            _uiState.value = LoginUiState(isValidating = true)
-            runCatching { repository.completeLogin(cookies) }
-                .onSuccess { account -> _uiState.value = LoginUiState(account = account) }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.value = LoginUiState(errorMessage = error.accountReadableMessage())
-                }
+    fun startLogin(method: LoginMethod) {
+        _uiState.update {
+            if (it.acceptsWebCallbacks) LoginUiState(attempt = LoginAttempt(method)) else it
         }
     }
 
-    fun reportWebError(message: String) {
-        if (!_uiState.value.isValidating) {
-            _uiState.update { it.copy(errorMessage = message) }
+    fun complete(attempt: LoginAttempt, cookies: BaiduLoginCookies) {
+        val current = _uiState.value
+        if (!current.acceptsWebCallbacks || current.attempt !== attempt) return
+        val validating = LoginUiState(attempt = attempt, isValidating = true)
+        if (!_uiState.compareAndSet(current, validating)) return
+        viewModelScope.launch {
+            try {
+                _uiState.value = LoginUiState(attempt = attempt, account = repository.completeLogin(cookies))
+            } catch (error: CancellationException) {
+                _uiState.value = LoginUiState(attempt = LoginAttempt(attempt.method))
+                throw error
+            } catch (error: Exception) {
+                _uiState.value = LoginUiState(attempt = attempt, validationError = error.accountReadableMessage())
+            }
+        }
+    }
+
+    fun retryLogin(method: LoginMethod) {
+        _uiState.update {
+            if (it.validationError != null) LoginUiState(attempt = LoginAttempt(method)) else it
+        }
+    }
+
+    fun reportWebError(attempt: LoginAttempt, message: String) {
+        _uiState.update {
+            if (it.acceptsWebCallbacks && it.attempt === attempt) it.copy(errorMessage = message) else it
         }
     }
 

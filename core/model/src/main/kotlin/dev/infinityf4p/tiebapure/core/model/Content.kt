@@ -45,6 +45,7 @@ data class VideoContent(
         get() = if (width > 0 && height > 0) width.toDouble() / height else 16.0 / 9.0
 }
 
+@ConsistentCopyVisibility
 data class VoiceContent private constructor(
     val md5: String,
     val durationMilliseconds: Int,

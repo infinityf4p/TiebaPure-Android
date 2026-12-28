@@ -25,6 +25,17 @@ class ProtoRequestFactoryTest {
     }
 
     @Test
+    fun onlyThreadAndNestedReadRequestsOptIntoStructuredMedia() {
+        val page = factory.threadPage(null, 99, 1)
+        val nested = factory.subposts(null, 99, 88uL, 7, 1)
+        for (common in listOf(page.data.common, nested.data.common)) {
+            assertEquals("22.12.1.0", common.clientVersion)
+            assertEquals("tieba/22.12.1.0", common.userAgent)
+        }
+        assertEquals("12.52.1.0", factory.common(null).clientVersion)
+    }
+
+    @Test
     fun postTargetOnFirstPageUsesServerPageLookup() {
         val message = factory.threadPage(
             account = null,

@@ -7,7 +7,9 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
@@ -83,6 +85,41 @@ internal class SecureMediaDownloader(
         .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
+    private var lastCleanupMillis = 0L
+
+    @Synchronized
+    private fun prepareDirectory(): File {
+        val root = preparePrivateDirectory(directory)
+        val now = System.currentTimeMillis()
+        if (now - lastCleanupMillis !in 0L until TimeUnit.HOURS.toMillis(1)) {
+            removeExpiredTemporaryFiles(root)
+            lastCleanupMillis = now
+        }
+        return root
+    }
+
+    internal suspend fun createTemporaryFile(): File {
+        val suffix = when (kind) {
+            RemoteMediaKind.Image -> ".image"
+            RemoteMediaKind.Emoticon -> ".png"
+            RemoteMediaKind.Video -> ".mp4"
+            RemoteMediaKind.Audio -> ".audio"
+        }
+        var created: File? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                File.createTempFile("TiebaPure-", suffix, prepareDirectory()).also {
+                    created = it
+                    restrictToOwner(it)
+                }
+            }
+        } catch (failure: Throwable) {
+            // Cancellation can win between creation on IO and delivery to the caller.
+            created?.delete()
+            throw failure
+        }
+    }
+
     suspend fun download(
         sourceUrl: String,
         onProgress: (Float) -> Unit = {},
@@ -95,17 +132,7 @@ internal class SecureMediaDownloader(
         }
         if (!allowed) throw MediaDownloadException("Unsupported media URL")
 
-        val privateDirectory = preparePrivateDirectory(directory)
-        removeExpiredTemporaryFiles(privateDirectory)
-        val suffix = when (kind) {
-            RemoteMediaKind.Image -> ".image"
-            RemoteMediaKind.Emoticon -> ".png"
-            RemoteMediaKind.Video -> ".mp4"
-            RemoteMediaKind.Audio -> ".audio"
-        }
-        val temporary = File.createTempFile("TiebaPure-", suffix, privateDirectory)
-        restrictToOwner(temporary)
-
+        val temporary = createTemporaryFile()
         return suspendCancellableCoroutine { continuation ->
             val operation = MediaDownloadOperation(
                 client = client,
@@ -313,39 +340,60 @@ private fun acceptsMimeType(mimeType: String, kind: RemoteMediaKind): Boolean = 
 }
 
 internal object MediaFileSignatures {
-    val imageMimeTypes = setOf(
-        "image/jpeg",
-        "image/png",
-        "image/gif",
-        "image/webp",
-        "image/bmp",
-        "image/avif",
-        "image/heic",
-        "image/heif",
+    private val imageExtensions = mapOf(
+        "image/jpeg" to "jpg",
+        "image/png" to "png",
+        "image/gif" to "gif",
+        "image/webp" to "webp",
+        "image/bmp" to "bmp",
+        "image/avif" to "avif",
+        "image/heic" to "heic",
+        "image/heif" to "heif",
     )
+    val imageMimeTypes: Set<String> = imageExtensions.keys
 
-    fun isSupportedImage(file: File): Boolean = imageMimeTypes.any { matches(file, it, RemoteMediaKind.Image) }
+    fun imageExtension(mimeType: String): String = imageExtensions.getValue(mimeType.lowercase())
+
+    private val avifBrands = setOf("avif", "avis")
+    private val heifBrands = setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1")
+
+    fun isSupportedImage(file: File): Boolean = imageMimeType(file) != null
+
+    fun imageMimeType(file: File): String? {
+        val header = ByteArray(32)
+        val count = readHeader(file, header)
+        if (hasFtyp(header, count) && ascii(header, 8, 4) in setOf("mif1", "msf1") &&
+            !hasFtypBrand(header, count, avifBrands)
+        ) return "image/heif"
+        return imageMimeTypes.firstOrNull { matchesImage(header, count, it) }
+    }
+
+    private fun readHeader(file: File, header: ByteArray): Int =
+        runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(-1)
 
     fun matches(file: File, mimeType: String, kind: RemoteMediaKind): Boolean {
         val header = ByteArray(32)
-        val count = runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(-1)
+        val count = readHeader(file, header)
         if (count <= 0) return false
         return when (kind) {
-            RemoteMediaKind.Video -> hasFtyp(header, count)
+            RemoteMediaKind.Video -> hasFtyp(header, count) &&
+                !hasFtypBrand(header, count, avifBrands) && !hasFtypBrand(header, count, heifBrands)
             RemoteMediaKind.Audio -> true
             RemoteMediaKind.Emoticon -> count >= PNG.size &&
                 header.copyOfRange(0, PNG.size).contentEquals(PNG)
-            RemoteMediaKind.Image -> when (mimeType) {
-                "image/jpeg" -> count >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte()
-                "image/png" -> count >= PNG.size && header.copyOfRange(0, PNG.size).contentEquals(PNG)
-                "image/gif" -> count >= 6 && String(header, 0, 6, Charsets.US_ASCII) in setOf("GIF87a", "GIF89a")
-                "image/webp" -> count >= 12 && ascii(header, 0, 4) == "RIFF" && ascii(header, 8, 4) == "WEBP"
-                "image/bmp" -> count >= 2 && ascii(header, 0, 2) == "BM"
-                "image/avif" -> hasFtypBrand(header, count, setOf("avif", "avis"))
-                "image/heic", "image/heif" -> hasFtypBrand(header, count, setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"))
-                else -> false
-            }
+            RemoteMediaKind.Image -> matchesImage(header, count, mimeType)
         }
+    }
+
+    private fun matchesImage(header: ByteArray, count: Int, mimeType: String): Boolean = when (mimeType) {
+        "image/jpeg" -> count >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte()
+        "image/png" -> count >= PNG.size && header.copyOfRange(0, PNG.size).contentEquals(PNG)
+        "image/gif" -> count >= 6 && String(header, 0, 6, Charsets.US_ASCII) in setOf("GIF87a", "GIF89a")
+        "image/webp" -> count >= 12 && ascii(header, 0, 4) == "RIFF" && ascii(header, 8, 4) == "WEBP"
+        "image/bmp" -> count >= 2 && ascii(header, 0, 2) == "BM"
+        "image/avif" -> hasFtypBrand(header, count, avifBrands)
+        "image/heic", "image/heif" -> hasFtypBrand(header, count, heifBrands)
+        else -> false
     }
 
     private fun hasFtyp(header: ByteArray, count: Int): Boolean = count >= 12 && ascii(header, 4, 4) == "ftyp"
@@ -370,7 +418,7 @@ internal object MediaFileSignatures {
 }
 
 private fun preparePrivateDirectory(directory: File): File {
-    check(directory.isDirectory || directory.mkdirs()) { "Unable to prepare private media directory" }
+    check(directory.isDirectory || directory.mkdirs() || directory.isDirectory) { "Unable to prepare private media directory" }
     val canonical = directory.canonicalFile
     check(canonical.isDirectory) { "Private media directory is unavailable" }
     return canonical

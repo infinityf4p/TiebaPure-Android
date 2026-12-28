@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,19 +64,17 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import androidx.core.view.WindowCompat
 import dev.infinityf4p.tiebapure.core.data.AppAppearance
 import dev.infinityf4p.tiebapure.core.data.AppSettings
@@ -148,9 +147,12 @@ import dev.infinityf4p.tiebapure.feature.thread.ThreadReplyTarget
 import dev.infinityf4p.tiebapure.feature.thread.ThreadRoute
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -187,31 +189,7 @@ private enum class RootDestination(val route: String, val label: String) {
     Me("me", "我的"),
 }
 
-private object Routes {
-    const val DetailEmpty = "detail-empty"
-    const val Search = "search"
-    const val SearchPattern = "$Search?query={query}"
-    const val ForumSearch = "search/forum/{forumName}"
-    const val Forum = "forum/{forumName}"
-    const val Thread = "thread/{threadId}?postId={postId}&initialDestination={initialDestination}"
-    const val Login = "login"
-    const val Settings = "settings"
-    const val Reading = "settings/reading"
-    const val Blocklist = "settings/blocklist"
-    const val About = "about"
-    const val History = "history"
-    const val SavedThreads = "saved-threads"
-    const val SavedThread = "saved-thread/{threadId}"
-    const val Favorites = "favorites"
-    const val Messages = "messages"
-    const val FollowingUpdates = "following-updates"
-    const val User = "user/{userId}/{userName}"
-    const val Relationships = "relationships/{userId}/{userName}/{kind}"
-    const val EditProfile = "edit-profile"
-    const val Composer =
-        "compose/{kind}/{forumId}/{forumName}/{threadId}/{parentPostId}/{parentFloor}/{subpostId}/{replyUserId}/{replyUserName}"
-}
-
+private const val ProfileChangedKey = "profile-changed-user-id"
 private const val ThreadCollectionResultKey = "thread-collection-result"
 
 @Composable
@@ -255,10 +233,10 @@ internal fun TiebaPureApp(
     container: AppContainer,
     settings: AppSettings,
     externalNavigationEvent: ExternalNavigationEvent? = null,
+    rootNavController: NavHostController = rememberNavController(),
     onExternalNavigationConsumed: (Long) -> Unit = {},
 ) {
     val sessionExpirationNotice by container.sessionExpiration.notice.collectAsStateWithLifecycle()
-    val rootNavController = rememberNavController()
     val listPaneNavController = rememberNavController()
     var selectedDestination by rememberSaveable { mutableStateOf(RootDestination.Home) }
     var homeRefreshRequest by rememberSaveable { mutableLongStateOf(0L) }
@@ -291,26 +269,25 @@ internal fun TiebaPureApp(
         }
         val availableWidth = (maxWidth - horizontalSafeDrawing).coerceAtLeast(0.dp)
         val widthClass = windowWidthFor(availableWidth)
-        LaunchedEffect(widthClass, selectedDestination) {
-            if (widthClass == TiebaPureWindowWidth.Expanded) {
-                listPaneNavController.navigateToRoot(selectedDestination)
+        val expanded = widthClass == TiebaPureWindowWidth.Expanded
+        val navigateToRoot: (RootDestination) -> Unit = { destination ->
+            val primaryEntry = if (expanded) listPaneBackStackEntry else rootBackStackEntry
+            if (shouldRequestHomeRefresh(
+                    selectedRootRoute = selectedDestination.route,
+                    tappedRootRoute = destination.route,
+                    primaryRoute = primaryEntry?.destination?.route,
+                    detailRoute = if (expanded) rootBackStackEntry?.destination?.route else null,
+                )
+            ) {
+                homeRefreshRequest += 1
+            } else {
+                selectedDestination = destination
+                rootNavController.navigateToRoot(destination)
             }
         }
-        when (widthClass) {
-            TiebaPureWindowWidth.Compact -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        rootNavController.navigateToRoot(destination)
-                    }
-                }
+
+        when {
+            widthClass == TiebaPureWindowWidth.Compact -> {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -327,106 +304,69 @@ internal fun TiebaPureApp(
                     )
                 }
             }
-
-            TiebaPureWindowWidth.Medium -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        rootNavController.navigateToRoot(destination)
-                    }
-                }
-                if (composerHasFocus) {
+            composerHasFocus -> AppNavigationHost(
+                container = container,
+                settings = settings,
+                navController = rootNavController,
+                onSelectRoot = navigateToRoot,
+                homeRefreshRequest = homeRefreshRequest,
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            )
+            !expanded -> {
+                Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    RootNavigationRail(selectedDestination, navigateToRoot)
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     AppNavigationHost(
                         container = container,
                         settings = settings,
                         navController = rootNavController,
                         onSelectRoot = navigateToRoot,
                         homeRefreshRequest = homeRefreshRequest,
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        RootNavigationRail(selectedDestination, navigateToRoot)
-                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
                 }
             }
-
-            TiebaPureWindowWidth.Expanded -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = listPaneBackStackEntry?.destination?.route,
-                            detailRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        listPaneNavController.navigateToRoot(destination)
-                        rootNavController.navigateToRoot(destination)
+            else -> {
+                // The composer deliberately omits the list. Only sync after
+                // this pane has installed its NavHost, including on resize.
+                LaunchedEffect(selectedDestination) {
+                    if (listPaneNavController.currentDestination?.route != selectedDestination.route) {
+                        listPaneNavController.navigateToRoot(selectedDestination)
                     }
                 }
-                if (composerHasFocus) {
+                val panes = expandedPaneWidthsFor(availableWidth)
+                Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    RootNavigationRail(
+                        selected = selectedDestination,
+                        onSelected = navigateToRoot,
+                        modifier = Modifier.width(ExpandedNavigationRailWidth),
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.width(ExpandedPaneDividerWidth),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    AppNavigationHost(
+                        container = container,
+                        settings = settings,
+                        navController = listPaneNavController,
+                        destinationNavController = rootNavController,
+                        onSelectRoot = navigateToRoot,
+                        homeRefreshRequest = homeRefreshRequest,
+                        modifier = Modifier.width(panes.list),
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.width(ExpandedPaneDividerWidth),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
                     AppNavigationHost(
                         container = container,
                         settings = settings,
                         navController = rootNavController,
                         onSelectRoot = navigateToRoot,
                         homeRefreshRequest = homeRefreshRequest,
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        modifier = Modifier.width(panes.detail),
+                        rootDestinationsAsEmpty = true,
                     )
-                } else {
-                    val panes = expandedPaneWidthsFor(availableWidth)
-                    Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        RootNavigationRail(
-                            selected = selectedDestination,
-                            onSelected = navigateToRoot,
-                            modifier = Modifier.width(ExpandedNavigationRailWidth),
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.width(ExpandedPaneDividerWidth),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = listPaneNavController,
-                            destinationNavController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.width(panes.list),
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.width(ExpandedPaneDividerWidth),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.width(panes.detail),
-                            rootDestinationsAsEmpty = true,
-                        )
-                    }
                 }
             }
         }
@@ -457,8 +397,7 @@ private fun AppNavigationHost(
 ) {
     val context = LocalContext.current
     val account by container.account.collectAsStateWithLifecycle()
-    val savedThreadEntries by container.savedThreads.entries.collectAsStateWithLifecycle(initialValue = emptyList())
-    val accountSessionKey = sessionViewModelKey(account)
+    val accountSessionKey = remember(account) { sessionViewModelKey(account) }
     val scope = rememberCoroutineScope()
     val versionName = remember(context) { appVersionName(context) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -469,7 +408,15 @@ private fun AppNavigationHost(
     val imageDownloader = remember(context.applicationContext) {
         SecureImageDownloadClient(context.applicationContext)
     }
-    var mediaPreviewAction by remember { mutableStateOf<ThreadMediaPreviewAction?>(null) }
+    val openReaderLink: (String) -> Unit = { url ->
+        val destination = parseReaderLink(url)
+        if (destination != null) {
+            navController.navigate(buildExternalNavigationRoute(destination, Uri::encode))
+        } else {
+            openPublicLink(context, url)
+        }
+    }
+    var mediaPreviewAction by retain(accountSessionKey) { mutableStateOf<ThreadMediaPreviewAction?>(null) }
     val openThreadMedia: (dev.infinityf4p.tiebapure.core.model.ThreadSummary, Int) -> Unit = { thread, index ->
         mediaPreviewAction = resolveThreadMediaPreviewAction(thread.blocks, index)
     }
@@ -574,7 +521,7 @@ private fun AppNavigationHost(
                                 threadRoute(it.id, initialDestination = ThreadInitialDestination.Replies),
                             )
                         },
-                        onOpenForum = { destinationNavController.navigate(forumRoute(it)) },
+                        onOpenForum = { destinationNavController.openForum(it) },
                         onOpenUser = { destinationNavController.navigate(userRoute(it)) },
                         onBlockForum = { forum ->
                             scope.launch {
@@ -627,7 +574,7 @@ private fun AppNavigationHost(
                     ForumHubRoute(
                         viewModel = hub,
                         onOpenForum = { forum ->
-                            destinationNavController.navigate(forumRoute(forum))
+                            destinationNavController.openForum(forum)
                         },
                     )
                 }
@@ -664,17 +611,8 @@ private fun AppNavigationHost(
                 }
             }
 
-            composable(
-                route = Routes.SearchPattern,
-                arguments = listOf(
-                    navArgument("query") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    },
-                ),
-            ) { entry ->
-                val initialKeyword = Uri.decode(entry.arguments?.getString("query").orEmpty())
+            composable(Routes.SearchPattern) { entry ->
+                val initialKeyword = searchKeywordFrom(entry)
                 SearchPage(
                     navController,
                     container.featureRepositories.search,
@@ -686,11 +624,11 @@ private fun AppNavigationHost(
                 )
             }
             composable(Routes.ForumSearch) { entry ->
-                val name = Uri.decode(entry.arguments?.getString("forumName").orEmpty()).removeSuffix("吧")
+                val name = entry.arguments?.getString("forumName").orEmpty()
                 SearchPage(
                     navController,
                     container.featureRepositories.search,
-                    SearchScope.ForumOnly(Forum(0, name, "${name}吧")),
+                    SearchScope.ForumOnly(Forum.fromName(name)),
                     "",
                     container.featureRepositories::rememberThreadSummary,
                     settings.reading.mediaLoading,
@@ -699,8 +637,8 @@ private fun AppNavigationHost(
             }
 
             composable(Routes.Forum) { entry ->
-                val name = Uri.decode(entry.arguments?.getString("forumName").orEmpty()).removeSuffix("吧")
-                val forum = Forum(0, name, "${name}吧")
+                val name = entry.arguments?.getString("forumName").orEmpty()
+                val forum = Forum.fromName(name)
                 val forumViewModel: ForumThreadsViewModel = viewModel(
                     key = "forum-$name-$accountSessionKey",
                     factory = factory {
@@ -722,12 +660,13 @@ private fun AppNavigationHost(
                         ),
                         onBack = { navController.popBackStack() },
                         onSearch = { navController.navigate("search/forum/${Uri.encode(it.name)}") },
+                        onOpenPostingSettings = { navController.navigate(Routes.Settings) },
                         onCreateThread = { value ->
                             openComposer(
                                 ContentSubmissionTarget(
                                     kind = ContentSubmissionKind.NewThread,
                                     forumId = value.id,
-                                    forumName = value.name.removeSuffix("吧"),
+                                    forumName = value.routeName,
                                 ),
                             )
                         },
@@ -752,7 +691,9 @@ private fun AppNavigationHost(
                 var isSavingThread by remember(threadId) { mutableStateOf(false) }
                 var showsSaveMode by remember(threadId) { mutableStateOf(false) }
                 var pendingSaveSource by remember(threadId) { mutableStateOf<SavedThreadSaveSource?>(null) }
-                val isThreadSaved = savedThreadEntries.any { it.threadId == threadId }
+                val isThreadSaved by remember(container.savedThreads, threadId) {
+                    container.savedThreads.observeIsSaved(threadId).catch { emit(false) }
+                }.collectAsStateWithLifecycle(initialValue = false)
                 val initialPostId = entry.arguments?.getString("postId")?.toULongOrNull()?.takeIf { it > 0uL }
                 val initialDestination = when (entry.arguments?.getString("initialDestination")) {
                     "replies" -> ThreadInitialDestination.Replies
@@ -778,13 +719,14 @@ private fun AppNavigationHost(
                             )
                     },
                     onBack = { navController.popBackStack() },
-                    onForumClick = { navController.navigate(forumRoute(it)) },
+                    onForumClick = { navController.openForum(it) },
+                    onOpenReplySettings = { navController.navigate(Routes.Settings) },
                     onReply = { reply ->
                         val target = container.featureRepositories.contentSubmissionTarget(threadId, reply)
                         if (target == null) message = "帖子信息尚未加载完整，请刷新后重试。" else openComposer(target)
                     },
                     onUserClick = { navController.navigate(userRoute(UserSummary(it, "", "", ""))) },
-                    onLinkClick = { openPublicLink(context, it) },
+                    onLinkClick = openReaderLink,
                     onShare = { sharePublicLink(context, it) },
                     onSave = { page, loadedPosts ->
                         if (!isSavingThread) {
@@ -811,10 +753,15 @@ private fun AppNavigationHost(
                             if (source != null) {
                                 isSavingThread = true
                                 scope.launch {
-                                    runCatching { container.savedThreads.save(source, mode) }
-                                        .onSuccess { message = savedThreadSaveMessage(it) }
-                                        .onFailure { message = readableMessage(it) }
-                                    isSavingThread = false
+                                    try {
+                                        message = savedThreadSaveMessage(container.savedThreads.save(source, mode))
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        message = readableMessage(error)
+                                    } finally {
+                                        isSavingThread = false
+                                    }
                                 }
                             }
                         },
@@ -842,6 +789,18 @@ private fun AppNavigationHost(
                         key = "user-${user.id}-${user.name}-$accountSessionKey",
                         factory = factory { UserProfileViewModel(user, container.accountFeatures.userProfile) },
                     )
+                    val changedUserId by entry.savedStateHandle
+                        .getStateFlow<Long?>(ProfileChangedKey, null)
+                        .collectAsStateWithLifecycle()
+                    LaunchedEffect(changedUserId, profile) {
+                        val changed = changedUserId ?: return@LaunchedEffect
+                        // Keep the read independent: a failed reload must never retry the write.
+                        val state = profile.uiState.first { !it.isBusy && it.isDeletingThreadId == null }
+                        if (changed == account?.uid?.toLongOrNull() && (state.profile?.user?.id ?: user.id) == changed) {
+                            profile.refresh()
+                        }
+                        entry.savedStateHandle.set<Long?>(ProfileChangedKey, null)
+                    }
                     UserProfileRoute(
                         viewModel = profile,
                         onBack = { navController.popBackStack() },
@@ -857,7 +816,7 @@ private fun AppNavigationHost(
                                 ),
                             )
                         },
-                        onOpenForum = { navController.navigate(forumRoute(it)) },
+                        onOpenForum = { navController.openForum(it) },
                         onOpenThread = {
                             container.featureRepositories.rememberThreadSummary(it)
                             navController.navigate(threadRoute(it.id))
@@ -972,9 +931,9 @@ private fun AppNavigationHost(
                     repository = container.savedThreads,
                     readingPreferences = settings.reading,
                     onBack = { navController.popBackStack() },
-                    onForumClick = { navController.navigate(forumRoute(it)) },
+                    onForumClick = { navController.openForum(it) },
                     onUserClick = { navController.navigate(userRoute(UserSummary(it, "", "", ""))) },
-                    onLinkClick = { openPublicLink(context, it) },
+                    onLinkClick = openReaderLink,
                     onShare = { sharePublicLink(context, "https://tieba.baidu.com/p/$threadId") },
                     onDownloadImage = requestImageDownload,
                     onSaveImage = saveImageAction,
@@ -989,12 +948,16 @@ private fun AppNavigationHost(
                 } else {
                     val edit: EditProfileViewModel = viewModel(
                         key = "edit-profile-${pending.user.id}-$accountSessionKey",
-                        factory = factory { EditProfileViewModel(pending, container.accountFeatures.profileEdit) },
+                        factory = factory {
+                            EditProfileViewModel(pending, container.accountFeatures.profileEdit(account, pending.user.id))
+                        },
                     )
                     EditProfileRoute(
                         viewModel = edit,
                         onBack = { navController.popBackStack() },
                         onSaved = {
+                            navController.previousBackStackEntry?.savedStateHandle
+                                ?.set(ProfileChangedKey, pending.user.id)
                             container.stageProfileEdit(null)
                             navController.popBackStack()
                         },
@@ -1062,9 +1025,7 @@ private fun AppNavigationHost(
                                 ),
                             ),
                             onCancel = { navController.popBackStack() },
-                            onAcknowledgeRisk = {
-                                scope.launch { container.settingsRepository.acknowledgeSubmissionRisk() }
-                            },
+                            onAcknowledgeRisk = settingsViewModel::acknowledgeSubmissionRisk,
                             onSent = { receipt ->
                                 navController.popBackStack()
                                 if (target.kind == ContentSubmissionKind.NewThread) {
@@ -1090,6 +1051,7 @@ private fun AppNavigationHost(
         mediaPreviewAction?.let { action ->
             ThreadMediaPreviewDialog(
                 action = action,
+                mediaLoadingPolicy = settings.reading.mediaLoading,
                 onDismiss = { mediaPreviewAction = null },
                 onDownloadImage = requestImageDownload,
                 saveImageAction = saveImageAction,
@@ -1123,7 +1085,7 @@ private fun SearchPage(
                 }
             },
             onOpenUser = { navController.navigate(userRoute(it)) },
-            onOpenForum = { navController.navigate(forumRoute(it)) },
+            onOpenForum = { navController.openForum(it) },
             onOpenMedia = onOpenMedia,
         ),
     )
@@ -1219,14 +1181,6 @@ private fun rootIcon(destination: RootDestination) = when (destination) {
     RootDestination.Me -> Icons.Outlined.Person
 }
 
-private fun forumRoute(forum: Forum): String =
-    checkNotNull(buildForumRoute(forum, Uri::encode)) { "贴吧名称不能为空。" }
-private fun threadRoute(
-    threadId: Long,
-    postId: ULong? = null,
-    initialDestination: ThreadInitialDestination? = null,
-): String = buildThreadRoute(threadId, postId, initialDestination)
-
 private data class ThreadCollectionResult(
     val threadId: Long,
     val collected: Boolean,
@@ -1240,52 +1194,6 @@ private fun LongArray.toThreadCollectionResult(): ThreadCollectionResult? {
     return ThreadCollectionResult(threadId = this[0], collected = this[1] == 1L)
 }
 
-private fun userRoute(user: UserSummary): String =
-    buildUserRoute(user, Uri::encode)
-
-private fun relationshipRoute(user: UserSummary, kind: UserRelationshipKind): String =
-    "relationships/${user.id}/${Uri.encode(user.resolvedDisplayName)}/${kind.name}"
-
-private fun userFrom(entry: NavBackStackEntry): UserSummary? {
-    val id = entry.arguments?.getString("userId")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    val displayName = Uri.decode(entry.arguments?.getString("userName").orEmpty()).ifBlank { "用户$id" }
-    return UserSummary(id, displayName, displayName, "")
-}
-
-private fun composerRoute(target: ContentSubmissionTarget): String = listOf(
-    "compose",
-    target.kind.name,
-    target.forumId.toString(),
-    Uri.encode(target.forumName),
-    (target.threadId ?: 0).toString(),
-    (target.parentPostId ?: 0u).toString(),
-    (target.parentFloor ?: 0).toString(),
-    (target.subpostId ?: 0u).toString(),
-    (target.replyUser?.id ?: 0).toString(),
-    Uri.encode(target.replyUser?.resolvedDisplayName.orEmpty().ifBlank { "-" }),
-).joinToString("/")
-
-private fun composerTargetFrom(entry: NavBackStackEntry): ContentSubmissionTarget? {
-    val arguments = entry.arguments ?: return null
-    val kind = arguments.getString("kind")?.let { raw ->
-        ContentSubmissionKind.entries.firstOrNull { it.name == raw }
-    } ?: return null
-    val forumId = arguments.getString("forumId")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    val forumName = Uri.decode(arguments.getString("forumName").orEmpty()).takeIf(String::isNotBlank) ?: return null
-    val replyUserId = arguments.getString("replyUserId")?.toLongOrNull()?.takeIf { it > 0 }
-    val replyName = Uri.decode(arguments.getString("replyUserName").orEmpty()).takeUnless { it == "-" }.orEmpty()
-    return ContentSubmissionTarget(
-        kind = kind,
-        forumId = forumId,
-        forumName = forumName,
-        threadId = arguments.getString("threadId")?.toLongOrNull()?.takeIf { it > 0 },
-        parentPostId = arguments.getString("parentPostId")?.toULongOrNull()?.takeIf { it > 0uL },
-        parentFloor = arguments.getString("parentFloor")?.toIntOrNull()?.takeIf { it > 0 },
-        subpostId = arguments.getString("subpostId")?.toULongOrNull()?.takeIf { it > 0uL },
-        replyUser = replyUserId?.let { UserSummary(it, replyName, replyName, "") },
-    )
-}
-
 private fun factory(create: () -> ViewModel): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
@@ -1294,7 +1202,7 @@ private fun factory(create: () -> ViewModel): ViewModelProvider.Factory = object
 }
 
 private suspend fun AppContainer.addBlockedForum(forum: Forum) {
-    val value = forum.name.trim().removeSuffix("吧").trim()
+    val value = forum.routeName
     if (value.isEmpty()) return
     settingsRepository.addBlocklistEntry(
         dev.infinityf4p.tiebapure.core.model.BlocklistEntry(
@@ -1320,13 +1228,13 @@ private fun readableMessage(error: Throwable): String =
     error.message?.takeIf(String::isNotBlank) ?: "操作失败，请稍后重试。"
 
 private fun openPublicLink(context: Context, rawUrl: String) {
-    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+    val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return
     if (uri.scheme != "https") return
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
 }
 
 private fun sharePublicLink(context: Context, rawUrl: String) {
-    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+    val uri = runCatching { rawUrl.toUri() }.getOrNull() ?: return
     if (uri.scheme != "https" || uri.host != "tieba.baidu.com") return
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
@@ -1349,14 +1257,8 @@ private suspend fun saveImageToMediaStore(
     downloader.download(url) { progress ->
         onProgress(progress.coerceIn(0f, 1f) * 0.9f)
     }.use { downloaded ->
-        val extension = when (downloaded.mimeType.lowercase()) {
-            "image/png" -> "png"
-            "image/gif" -> "gif"
-            "image/webp" -> "webp"
-            else -> "jpg"
-        }
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "TiebaPure-${System.currentTimeMillis()}.$extension")
+            put(MediaStore.Images.Media.DISPLAY_NAME, "TiebaPure-${System.currentTimeMillis()}.${downloaded.fileExtension}")
             put(MediaStore.Images.Media.MIME_TYPE, downloaded.mimeType)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/TiebaPure")
@@ -1390,14 +1292,16 @@ private suspend fun saveImageToMediaStore(
                     }
                 }
             } ?: error("无法写入相册文件。")
+            currentCoroutineContext().ensureActive()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                resolver.update(destination, ContentValues().apply {
+                val published = resolver.update(destination, ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }, null, null)
+                check(published == 1) { "图片未能写入相册。" }
             }
             onProgress(1f)
         } catch (error: Throwable) {
-            resolver.delete(destination, null, null)
+            runCatching { resolver.delete(destination, null, null) }
             throw error
         }
     }

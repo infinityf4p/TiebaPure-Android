@@ -16,6 +16,91 @@ import okhttp3.OkHttpClient
 
 class TiebaAccountServiceTest {
     @Test
+    fun postingPreflightUsesAFreshTokenForTheActiveAccount() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().body(
+            """{"error_code":"0","user":{"id":"42"},"anti":{"tbs":" new-token "}}""",
+        ).build())
+        assertEquals("new-token", runBlocking { service.strictlyRefreshedPostingTbs(testAccount()) })
+        assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("/c/s/login", request.url.encodedPath)
+        assertEquals("bduss", request.formFields()["bdusstoken"])
+    }
+
+    @Test
+    fun postingPreflightNeverSubstitutesACachedOrDifferentAccountsToken() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        fun refresh(body: String) = runBlocking {
+            server.enqueue(MockResponse.Builder().body(body).build())
+            service.strictlyRefreshedPostingTbs(testAccount())
+        }
+        assertFailsWith<ContentSubmissionException.SessionExpired> {
+            refresh("""{"error_code":0,"user":{"id":"999"},"anti":{"tbs":"not-mine"}}""")
+        }
+        assertFailsWith<TiebaApiException.SessionExpired> {
+            refresh("""{"error_code":110001,"anti":{"tbs":"expired"}}""")
+        }
+        assertFailsWith<TiebaMutationException.MissingTbs> {
+            refresh("""{"error_code":0,"anti":{"tbs":"  "}}""")
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun postingPreflightRejectsCleartextDowngradesBeforeSendingAnythingElse() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().code(301).addHeader(
+            "Location", "http://tieba.baidu.com/dc/common/tbs",
+        ).build())
+        assertFailsWith<TiebaNetworkException.UnsafeRedirect> {
+            runBlocking { service.strictlyRefreshedPostingTbs(testAccount()) }
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun incompleteMembershipCannotBeMistakenForAnAlreadyFollowedForum() {
+        for (data in listOf("null", "{}", """{"user_forum_info":{}}""")) {
+            assertFailsWith<TiebaNetworkException.Decode> {
+                TiebaAccountJsonMapper.membership("""{"error_code":0,"data":$data}""", 42)
+            }
+        }
+        for (flag in 0..1) {
+            val response = """{"error_code":0,"data":{"user_forum_info":{"is_follow":"$flag"}}}"""
+            assertEquals(flag == 1, TiebaAccountJsonMapper.membership(response, 42).isFollowed)
+        }
+    }
+
+    @Test
+    fun missingPageDoesNotInventMoreMessagesOrFollowers() {
+        val response = """{"error_code":0,"reply_list":[{"thread_id":42}],"user_list":[{"id":7}]}"""
+        val messages = TiebaAccountJsonMapper.messages(response, MessageKind.Reply, 3)
+        val followers = TiebaAccountJsonMapper.relationships(response, UserRelationshipKind.Followers, 3)
+        assertEquals(42L, messages.messages.single().threadId)
+        assertEquals(7L, followers.users.single().id)
+        assertEquals(3, messages.currentPage)
+        assertEquals(3, followers.currentPage)
+        assertFalse(messages.hasMore)
+        assertFalse(followers.hasMore)
+    }
+
+    @Test
+    fun accountPaginationRespectsTheRequestedPageAndStopsAtTheProtocolLimit() {
+        for (page in listOf(1, Int.MAX_VALUE)) {
+            val body = """{"error_code":0,"pn":$page,"has_more":1,"page":{"current_page":$page,"has_more":1}}"""
+            val messages = TiebaAccountJsonMapper.messages(body, MessageKind.Mention, 3)
+            assertEquals(maxOf(3, page), messages.currentPage)
+            assertEquals(page != Int.MAX_VALUE, messages.hasMore)
+            for (kind in UserRelationshipKind.entries) {
+                val users = TiebaAccountJsonMapper.relationships(body, kind, 3)
+                assertEquals(maxOf(3, page), users.currentPage)
+                assertEquals(page != Int.MAX_VALUE, users.hasMore)
+            }
+        }
+    }
+
+    @Test
     fun followedForumsLoadsEveryPageAndDeduplicatesForums() = withServer { server, client ->
         server.enqueue(MockResponse.Builder().body(
             """{"error_code":"0","has_more":"1","forum_list":{"non-gconforum":[{"id":"1","name":"first","avatar":"http://example.com/first.png"}],"gconforum":[{"id":"2","name":"circle"}]}}""",
@@ -88,6 +173,81 @@ class TiebaAccountServiceTest {
         assertEquals("84", account.uid)
         assertEquals("网页用户", account.displayName)
         assertEquals("/mo/q/newmoindex", server.takeRequest().let { server.takeRequest(); server.takeRequest() }.url.encodedPath)
+    }
+
+    @Test
+    fun loginDataIsRedactedInDiagnostics() {
+        val client = TiebaAccountJsonMapper.clientLogin("""{"anti":{"tbs":"fixture-secret"}}""")
+        val web = TiebaAccountJsonMapper.webIdentity("""{"data":{"tbs":"fixture-secret"}}""")
+        assertEquals("ClientLogin(redacted)", client.toString())
+        assertEquals("WebIdentity(redacted)", web.toString())
+    }
+
+    @Test
+    fun successfulTokenOnlyResponseRemainsUsableWithVerifiedWebIdentity() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        server.enqueue(MockResponse.Builder().body("""{"error_code":"0","anti":{"tbs":" client "}}""").build())
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"no":"0","data":{"uid":"84","is_login":true,"tbs":"web"}}""",
+        ).build())
+        val account = runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+        assertEquals("84", account.uid)
+        assertEquals("client", account.tbs)
+    }
+
+    @Test
+    fun rejectedClientPayloadCannotSupplyIdentityOrFallbackToken() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        for (payload in listOf(
+            """{"error_code":110001,"user":{"id":42},"anti":{"tbs":"stale"}}""",
+            """{"error_code":"invalid","user":{"id":42},"anti":{"tbs":"stale"}}""",
+            """{"error_code":0,"user":{"id":"0"},"anti":{"tbs":"stale"}}""",
+        )) {
+            server.enqueue(MockResponse.Builder().body(payload).build())
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body(
+                """{"no":"0","data":{"uid":"84","tbs":" fresh ","is_login":"1"}}""",
+            ).build())
+            val account = runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+            assertEquals("84", account.uid)
+            assertEquals("fresh", account.tbs)
+        }
+    }
+
+    @Test
+    fun webIdentityRequiresAUsableUserAndNoExplicitFailure() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        for (payload in listOf(
+            """{"no":4,"data":{"uid":"42","tbs":"stale","is_login":true}}""",
+            """{"no":0,"data":{"uid":"42","tbs":"stale","is_login":"false "}}""",
+            """{"no":0,"data":{"uid":"-1","tbs":"stale","is_login":true}}""",
+        )) {
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body("{}").build())
+            server.enqueue(MockResponse.Builder().body(payload).build())
+            assertFailsWith<TiebaAuthenticationException.MissingAccountInfo> {
+                runBlocking { service.validateLogin(BaiduWebCredentials("BDUSS", "STOKEN")) }
+            }
+        }
+    }
+
+    @Test
+    fun confirmedWebSessionCanRecoverARejectedClientButLogoutAlwaysStopsRefresh() = withServer { server, client ->
+        val service = DefaultTiebaAccountService(TiebaTransport(client), testRequestBuilder())
+        val clientResponse = """{"error_code":110001,"anti":{"tbs":"stale"}}"""
+        server.enqueue(MockResponse.Builder().body(clientResponse).build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"data":{"is_login":true,"tbs":"fresh"}}""",
+        ).build())
+        assertEquals("fresh", runBlocking { service.refreshedClientTbs(testAccount()) })
+        server.enqueue(MockResponse.Builder().body(clientResponse).build())
+        server.enqueue(MockResponse.Builder().body(
+            """{"data":{"is_login":" false ","tbs":"stale"}}""",
+        ).build())
+        assertFailsWith<TiebaApiException.SessionExpired> {
+            runBlocking { service.refreshedClientTbs(testAccount()) }
+        }
     }
 
     @Test

@@ -1,11 +1,33 @@
 package dev.infinityf4p.tiebapure.core.media
 
 import java.nio.file.Files
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineMediaPolicyTest {
+    @Test
+    fun supportedImageExportsKeepTheDetectedFileFormat() {
+        val expected = mapOf(
+            "image/jpeg" to "jpg", "image/png" to "png", "image/gif" to "gif", "image/webp" to "webp",
+            "image/avif" to "avif", "image/heic" to "heic", "image/heif" to "heif", "image/bmp" to "bmp",
+        )
+        assertEquals(expected.keys, MediaFileSignatures.imageMimeTypes)
+        expected.forEach { (mime, extension) -> assertEquals(extension, MediaFileSignatures.imageExtension(mime)) }
+        val root = Files.createTempDirectory("offline-image-types").toFile()
+        try {
+            val sample = root.resolve("image")
+            for ((brand, mime) in listOf("avif" to "image/avif", "heic" to "image/heic", "mif1" to "image/heif")) {
+                sample.writeText("....ftyp" + brand)
+                assertEquals(mime, MediaFileSignatures.imageMimeType(sample))
+                assertFalse(OfflineMediaPolicy.isSupported(sample, OfflineMediaKind.Video))
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun validatesImageAndVideoSignatures() {
         val root = Files.createTempDirectory("offline-media-signatures").toFile()

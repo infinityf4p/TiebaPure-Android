@@ -16,7 +16,7 @@ internal data class ExternalNavigationInput(
 )
 
 internal sealed interface ExternalNavigationDestination {
-    data class Thread(val threadId: Long) : ExternalNavigationDestination
+    data class Thread(val threadId: Long, val postId: ULong? = null) : ExternalNavigationDestination
     data class Forum(val name: String) : ExternalNavigationDestination
     data class Search(val query: String?) : ExternalNavigationDestination
 }
@@ -38,8 +38,8 @@ internal fun buildExternalNavigationRoute(
     destination: ExternalNavigationDestination,
     encode: (String) -> String,
 ): String = when (destination) {
-    is ExternalNavigationDestination.Thread -> buildThreadRoute(destination.threadId)
-    is ExternalNavigationDestination.Forum -> "forum/${encode(destination.name.removeSuffix("吧"))}"
+    is ExternalNavigationDestination.Thread -> buildThreadRoute(destination.threadId, destination.postId)
+    is ExternalNavigationDestination.Forum -> "forum/${encode(destination.name)}"
     is ExternalNavigationDestination.Search -> buildSearchRoute(destination.query, encode)
 }
 
@@ -64,23 +64,43 @@ private val trailingSharedUrlPunctuation = setOf(
 private fun parseExternalNavigationUri(raw: String): ExternalNavigationDestination? {
     val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
     return when {
-        uri.scheme.equals("https", ignoreCase = true) -> parseTiebaWebThread(uri)
+        uri.scheme.equals("https", ignoreCase = true) -> parseTiebaWebLink(uri)
         uri.scheme.equals("tiebapure", ignoreCase = true) -> parseTiebaPureUri(uri)
         else -> null
     }
 }
 
-private fun parseTiebaWebThread(uri: URI): ExternalNavigationDestination? {
+// Post content must never activate an app-specific scheme or a write action.
+internal fun parseReaderLink(raw: String): ExternalNavigationDestination? {
+    val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
+    return parseTiebaWebLink(uri)
+}
+
+private fun parseTiebaWebLink(uri: URI): ExternalNavigationDestination? {
     if (uri.rawUserInfo != null) return null
     if (!uri.host.equals(TiebaHost, ignoreCase = true)) return null
     if (uri.port != -1 && uri.port != 443) return null
+    if (uri.rawPath == "/f" || uri.rawPath == "/f/") {
+        val keyword = uri.rawQuery?.split('&')?.singleOrNull { it.substringBefore('=') == "kw" }
+            ?.substringAfter('=', "") ?: return null
+        return decodeUriComponent(keyword, plusAsSpace = true)?.let(::forumDestination)
+    }
     val id = webThreadPath.matchEntire(uri.rawPath.orEmpty())
         ?.groupValues
         ?.get(1)
         ?.toPositiveLongOrNull()
         ?: return null
-    return ExternalNavigationDestination.Thread(id)
+    // Ignore share/tracking parameters but preserve an explicit floor link.
+    val target = uri.rawQuery?.split('&')?.singleOrNull { it.substringBefore('=') in postIdKeys }
+        ?.substringAfter('=', "")?.toPostIdOrNull()
+    return ExternalNavigationDestination.Thread(id, target)
 }
+
+private val postIdKeys = setOf("pid", "post_id")
+
+private fun String.toPostIdOrNull(): ULong? =
+    takeIf { all { digit -> digit in '0'..'9' } }?.toPositiveLongOrNull()?.toULong()
 
 private fun parseTiebaPureUri(uri: URI): ExternalNavigationDestination? {
     if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
@@ -93,20 +113,24 @@ private fun parseTiebaPureUri(uri: URI): ExternalNavigationDestination? {
 }
 
 private fun parseCustomThread(uri: URI): ExternalNavigationDestination? {
-    if (uri.rawQuery != null) return null
+    val postId = uri.rawQuery?.let { parseSingleQueryValue(it, postIdKeys)?.toPostIdOrNull() ?: return null }
     val id = customThreadPath.matchEntire(uri.rawPath.orEmpty())
         ?.groupValues
         ?.get(1)
         ?.toPositiveLongOrNull()
         ?: return null
-    return ExternalNavigationDestination.Thread(id)
+    return ExternalNavigationDestination.Thread(id, postId)
 }
 
 private fun parseCustomForum(uri: URI): ExternalNavigationDestination? {
     if (uri.rawQuery != null) return null
     val segment = singleRawPathSegment(uri) ?: return null
     val decoded = decodeUriComponent(segment, plusAsSpace = false) ?: return null
-    val name = decoded.trim().removeSuffix("吧").trim()
+    return forumDestination(decoded.trim().removeSuffix("吧"))
+}
+
+private fun forumDestination(raw: String): ExternalNavigationDestination.Forum? {
+    val name = raw.trim()
     if (!name.isSafeExternalText(MaxForumNameLength) || name.any { it == '/' || it == '\\' }) return null
     return ExternalNavigationDestination.Forum(name)
 }

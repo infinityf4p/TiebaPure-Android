@@ -36,26 +36,36 @@ internal object TiebaAccountJsonMapper {
         val tbs: String,
         val code: Int?,
         val message: String,
-    )
+    ) {
+        override fun toString() = "ClientLogin(redacted)"
+
+        // A successful token-only response can be paired with a verified web identity.
+        val canSupplyIdentity: Boolean
+            get() = (code ?: 0) == 0 && (uid.isEmpty() || (uid.toLongOrNull() ?: 0L) > 0)
+    }
 
     data class WebIdentity(
+        val code: Int,
+        val message: String,
         val uid: String,
         val name: String,
         val displayName: String,
         val portrait: String,
         val tbs: String,
         val isLogin: Boolean?,
-    )
+    ) {
+        override fun toString() = "WebIdentity(redacted)"
+    }
 
     fun clientLogin(payload: String): ClientLogin {
         val root = root(payload)
         val user = root.obj("user")
         return ClientLogin(
-            uid = user?.string("id").orEmpty(),
+            uid = user?.string("id").orEmpty().trim(),
             name = user?.string("name").orEmpty(),
             portrait = TiebaRemoteUrl.portrait(user?.string("portrait")),
             tbs = root.obj("anti")?.string("tbs").orEmpty(),
-            code = root.intOrNull("error_code"),
+            code = if ("error_code" in root) root.requiredInt("error_code") else null,
             message = root.string("error_msg"),
         )
     }
@@ -65,21 +75,20 @@ internal object TiebaAccountJsonMapper {
     }.orEmpty()
 
     fun webIdentity(payload: String): WebIdentity {
-        val data = root(payload).obj("data") ?: JsonObject(emptyMap())
+        val status = root(payload)
+        val data = status.obj("data") ?: JsonObject(emptyMap())
         return WebIdentity(
-            uid = firstNonBlank(data.string("uid"), data.string("id")),
+            code = if ("no" in status) status.requiredInt("no") else 0,
+            message = status.string("error"),
+            uid = firstNonBlank(data.string("uid"), data.string("id")).trim(),
             name = firstNonBlank(data.string("name"), data.string("name_show")),
             displayName = firstNonBlank(data.string("name_show"), data.string("name")),
             portrait = TiebaRemoteUrl.portrait(firstNonBlank(data.string("portrait"), data.string("portrait_url"))),
             tbs = firstNonBlank(data.string("tbs"), data.string("itb_tbs")),
-            isLogin = data.boolOrNull("is_login"),
+            isLogin = if ("is_login" in data) {
+                data.boolOrNull("is_login") ?: throw TiebaAuthenticationException.MissingAccountInfo
+            } else null,
         )
-    }
-
-    fun webTbs(payload: String): String {
-        val root = root(payload)
-        if (root.boolOrNull("is_login") != true) throw ContentSubmissionException.SessionExpired
-        return root.string("tbs").trim().ifEmpty { throw TiebaMutationException.MissingTbs }
     }
 
     fun followedForums(payload: String): FollowedForumsPage {
@@ -107,8 +116,9 @@ internal object TiebaAccountJsonMapper {
             .objects().map(::user)
         val current = if (kind == UserRelationshipKind.Following) root.int("pn") else page?.int("current_page") ?: 0
         val total = if (kind == UserRelationshipKind.Following) root.int("total_follow_num") else page?.int("total_count") ?: items.size
-        val more = if (kind == UserRelationshipKind.Following) root.int("has_more") != 0 else page?.int("has_more") != 0
-        return UserRelationshipPage(items, maxOf(current, requestedPage), total.coerceAtLeast(0), more)
+        val position = maxOf(current, requestedPage)
+        val metadata = if (kind == UserRelationshipKind.Following) root else page
+        return UserRelationshipPage(items, position, total.coerceAtLeast(0), metadata.hasNextPage(position))
     }
 
     fun forumId(payload: String): Long {
@@ -121,8 +131,9 @@ internal object TiebaAccountJsonMapper {
     fun membership(payload: String, forumId: Long): ForumMembership {
         val root = root(payload)
         validate(root.requiredInt("error_code"), firstNonBlank(root.string("error_msg"), root.string("error"), root.string("errmsg")))
-        val followed = root.obj("data")?.obj("user_forum_info")?.requiredInt("is_follow") != 0
-        return ForumMembership(forumId, followed)
+        val info = root.obj("data")?.obj("user_forum_info")
+            ?: throw TiebaNetworkException.Decode(IllegalArgumentException("Missing user_forum_info"))
+        return ForumMembership(forumId, info.requiredInt("is_follow") != 0)
     }
 
     fun favorites(payload: String, requestedPage: Int): AccountThreadFavoritesPage {
@@ -172,7 +183,8 @@ internal object TiebaAccountJsonMapper {
             )
         }.orEmpty()
         val page = root.obj("page")
-        return MessagePage(items, maxOf(page?.int("current_page") ?: 0, requestedPage), page?.int("has_more") != 0)
+        val position = maxOf(page?.int("current_page") ?: 0, requestedPage)
+        return MessagePage(items, position, page.hasNextPage(position))
     }
 
     fun validateMutation(payload: String) {
@@ -213,16 +225,11 @@ internal object TiebaAccountJsonMapper {
 
     fun submissionReceipt(payload: String, targetThreadId: Long?): ContentSubmissionReceipt {
         val root = root(payload)
-        val nested = root.obj("data")
+        val nested = root["data"]?.let { it as? JsonObject ?: throw unknown("Invalid submission data") }
+        val parts = listOfNotNull(root, nested)
+        val code = parts.submissionValue("error_code", "err_code", "no", "errno", "error_no") { it.toIntOrNull() }
+        val result = parts.submissionValue("result") { it.toIntOrNull() }
         val challenge = challenge(root, nested)
-        val codes = listOf("error_code", "err_code", "no", "errno", "error_no")
-            .flatMap { key -> listOfNotNull(root.intOrNull(key), nested?.intOrNull(key)) }
-            .distinct()
-        if (codes.size > 1) throw unknown("Conflicting submission status codes")
-        val resultValues = listOfNotNull(root.intOrNull("result"), nested?.intOrNull("result")).distinct()
-        if (resultValues.size > 1) throw unknown("Conflicting submission results")
-        val code = codes.singleOrNull()
-        val result = resultValues.singleOrNull()
         val messages = listOf(
             root.string("error_msg"), root.string("err_msg"), root.string("error"), root.string("msg"),
             nested?.string("error_msg"), nested?.string("err_msg"), nested?.string("error"), nested?.string("msg"),
@@ -230,23 +237,34 @@ internal object TiebaAccountJsonMapper {
         val message = messages.firstOrNull().orEmpty()
         if (code != null && TiebaResponseValidator.isSessionExpired(code, message)) throw ContentSubmissionException.SessionExpired
         if (challenge != null) throw ContentSubmissionException.VerificationRequired(challenge)
+        if (code != null && result != null && (code == 0) != (result == 1)) {
+            throw unknown("Conflicting submission status and result")
+        }
         if (code != null && code != 0) throw ContentSubmissionException.Business(code, message.ifBlank { "发布失败。" })
         if (result != null && result != 1) throw ContentSubmissionException.Business(code, message.ifBlank { "发布失败。" })
         if (code != 0 && result != 1) throw unknown("Missing explicit submission success")
 
-        val tids = listOf(root.string("tid"), nested?.string("tid")).filterNotNull().filter(String::isNotBlank).distinct()
-        val returnedThread = tids.singleOrNull()?.toLongOrNull()
-        val resolvedThread = targetThreadId ?: returnedThread
-        if (resolvedThread == null || resolvedThread <= 0 || (returnedThread != null && returnedThread != resolvedThread)) {
+        val threadId = parts.submissionValue("tid") { it.toLongOrNull()?.takeIf { id -> id > 0 } }
+        val resolvedThread = targetThreadId ?: threadId
+        if (resolvedThread == null || resolvedThread <= 0 || (threadId != null && threadId != resolvedThread)) {
             throw unknown("Invalid returned thread id")
         }
-        val pids = listOf(
-            root.string("pid"), root.string("post_id"), nested?.string("pid"), nested?.string("post_id"),
-        ).filterNotNull().filter(String::isNotBlank).distinct()
-        if (pids.size > 1) throw unknown("Conflicting returned post ids")
-        val postId = pids.singleOrNull()?.toULongOrNull()
-        if (pids.isNotEmpty() && (postId == null || postId == 0uL)) throw unknown("Invalid returned post id")
+        val postId = parts.submissionValue("pid", "post_id") { it.toULongOrNull()?.takeIf { id -> id > 0uL } }
         return ContentSubmissionReceipt(resolvedThread, postId)
+    }
+
+    // A reply may omit its thread id. A malformed or contradictory id is
+    // different: falling back to the request would incorrectly report success.
+    private fun <T : Any> List<JsonObject>.submissionValue(vararg keys: String, parse: (String) -> T?): T? {
+        var value: T? = null
+        for (part in this) for (key in keys) {
+            val raw = part[key] ?: continue
+            val parsed = (raw as? JsonPrimitive)?.contentOrNull?.trim()?.let(parse)
+                ?: throw unknown("Invalid submission field: $key")
+            if (value != null && parsed != value) throw unknown("Conflicting submission field: $key")
+            value = parsed
+        }
+        return value
     }
 
     private fun challenge(vararg objects: JsonObject?): SubmissionVerificationChallenge? {
@@ -286,11 +304,14 @@ internal object TiebaAccountJsonMapper {
     }
 
     private fun validate(code: Int, message: String) = TiebaResponseValidator.validate(code, message)
+    private fun JsonObject?.hasNextPage(position: Int) =
+        position < Int.MAX_VALUE && (this?.int("has_more") ?: 0) != 0
+
     private fun JsonObject.obj(key: String) = get(key) as? JsonObject
     private fun JsonObject.array(key: String) = get(key) as? JsonArray ?: JsonArray(emptyList())
     private fun JsonArray.objects() = mapNotNull { it as? JsonObject }
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
-    private fun JsonObject.intOrNull(key: String) = string(key).toIntOrNull()
+    private fun JsonObject.intOrNull(key: String) = string(key).trim().toIntOrNull()
     private fun JsonObject.requiredInt(key: String) = intOrNull(key)
         ?: throw TiebaNetworkException.Decode(IllegalArgumentException("Missing numeric $key"))
     private fun JsonObject.int(key: String) = intOrNull(key) ?: 0
@@ -298,7 +319,7 @@ internal object TiebaAccountJsonMapper {
     private fun JsonObject.boolOrNull(key: String): Boolean? {
         val primitive = get(key) as? JsonPrimitive ?: return null
         primitive.booleanOrNull?.let { return it }
-        return when (primitive.contentOrNull?.lowercase()) { "1", "true" -> true; "0", "false" -> false; else -> null }
+        return when (primitive.contentOrNull?.trim()?.lowercase()) { "1", "true" -> true; "0", "false" -> false; else -> null }
     }
     private fun consistentCode(root: JsonObject, keys: List<String>): Int? {
         val values = keys.mapNotNull { key -> root.intOrNull(key) }.distinct()
