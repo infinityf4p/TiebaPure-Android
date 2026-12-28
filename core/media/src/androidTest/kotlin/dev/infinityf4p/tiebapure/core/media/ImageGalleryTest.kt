@@ -253,6 +253,28 @@ class ImageGalleryTest {
     }
 
     @Test
+    fun repeatedDismissRequestsFinishOnceWithTheAnimation() {
+        var count = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                ImageGallery(listOf(image(null, null)), initialPage = 0, onDismiss = { count++ })
+            }
+        }
+        val close = composeRule.onNodeWithTag("image-gallery-close")
+        close.assertIsDisplayed()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            close.performClick()
+            close.performClick()
+            composeRule.runOnUiThread { check(count == 0) }
+            composeRule.mainClock.advanceTimeBy(1_000)
+            composeRule.runOnIdle { check(count == 1) }
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun visibleCloseButtonDismissesOnce() {
         var dismissCount = 0
         composeRule.setContent {

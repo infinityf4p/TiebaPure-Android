@@ -1,7 +1,7 @@
 package dev.infinityf4p.tiebapure.core.media
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -42,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,7 +61,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -79,8 +77,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import dev.infinityf4p.tiebapure.core.model.ImageContent
 import dev.infinityf4p.tiebapure.core.model.ReaderMediaLoadingPolicy
@@ -90,7 +86,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 typealias ImageSaveAction = suspend (ImageContent, (Float) -> Unit) -> Unit
@@ -137,6 +132,7 @@ fun ImageGallery(
     val originalJobs = remember(images) { mutableMapOf<Int, Job>() }
     val saveJobs = remember(images) { mutableMapOf<Int, Job>() }
     var isClosing by remember { mutableStateOf(false) }
+    val visibility = remember { Animatable(1f) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     fun requestDismiss() {
@@ -146,7 +142,8 @@ fun ImageGallery(
 
     LaunchedEffect(isClosing) {
         if (isClosing) {
-            delay(ImageGalleryPolicy.dismissAnimationMillis)
+            // Follow the system duration scale, including disabled animations.
+            visibility.animateTo(0f, tween(ImageGalleryPolicy.dismissAnimationMillis))
             currentOnDismiss()
         }
     }
@@ -206,28 +203,18 @@ fun ImageGallery(
             decorFitsSystemWindows = false,
         ),
     ) {
-        GalleryDialogWindowEffect()
+        MediaDialogWindowEffect()
         BackHandler(onBack = ::requestDismiss)
-        val galleryAlpha by animateFloatAsState(
-            targetValue = if (isClosing) 0f else 1f,
-            animationSpec = tween(ImageGalleryPolicy.dismissAnimationMillis.toInt()),
-            label = "image-gallery-alpha",
-        )
-        val galleryScale by animateFloatAsState(
-            targetValue = if (isClosing) 0.98f else 1f,
-            animationSpec = tween(ImageGalleryPolicy.dismissAnimationMillis.toInt()),
-            label = "image-gallery-scale",
-        )
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black)
                 .graphicsLayer {
-                    alpha = galleryAlpha
-                    scaleX = galleryScale
-                    scaleY = galleryScale
+                    alpha = visibility.value
+                    scaleX = 0.98f + 0.02f * alpha
+                    scaleY = scaleX
                 }
+                .background(Color.Black)
                 .semantics { contentDescription = "图片浏览器" }
                 .testTag("image-gallery"),
         ) {
@@ -315,19 +302,6 @@ fun ImageGallery(
 }
 
 @Composable
-private fun GalleryDialogWindowEffect() {
-    val view = LocalView.current
-    SideEffect {
-        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-        WindowCompat.enableEdgeToEdge(window)
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-    }
-}
-
-@Composable
 private fun GalleryTopBar(
     currentPage: Int,
     imageCount: Int,
@@ -339,7 +313,7 @@ private fun GalleryTopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.66f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -394,7 +368,7 @@ private fun GalleryBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.72f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -735,7 +709,7 @@ private fun ZoomableImage(
 }
 
 internal object ImageGalleryPolicy {
-    const val dismissAnimationMillis = 140L
+    const val dismissAnimationMillis = 140
 
     fun clampedPage(page: Int, imageCount: Int): Int = when {
         imageCount <= 0 -> 0
