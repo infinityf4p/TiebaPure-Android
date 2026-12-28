@@ -240,6 +240,7 @@ data class UserRelationshipsUiState(
     val hasMore: Boolean = true,
     val nextPage: Int = 1,
     val errorMessage: String? = null,
+    val failedOnLoadMore: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
@@ -281,14 +282,18 @@ class UserRelationshipsViewModel internal constructor(
         }
     }
 
+    fun retry() {
+        val state = _uiState.value
+        if (state.isBusy || state.errorMessage == null) return
+        if (state.failedOnLoadMore) loadMore() else refresh()
+    }
+
     fun loadMore() {
         val state = _uiState.value
         if (state.isBusy || !state.hasMore) return
         val generation = requestGeneration
-        modelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
-            load(page = state.nextPage, replace = false, generation = generation)
-        }
+        _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        modelScope.launch { load(page = state.nextPage, replace = false, generation = generation) }
     }
 
     private suspend fun load(page: Int, replace: Boolean, generation: Int) {
@@ -317,6 +322,7 @@ class UserRelationshipsViewModel internal constructor(
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = error.accountReadableMessage(),
+                        failedOnLoadMore = !replace,
                     )
                 }
             }

@@ -29,6 +29,7 @@ data class MessagesUiState(
     val hasMore: Boolean = true,
     val nextPage: Int = 1,
     val errorMessage: String? = null,
+    val failedOnLoadMore: Boolean = false,
 ) {
     val isBusy: Boolean
         get() = isInitialLoading || isRefreshing || isLoadingMore
@@ -95,6 +96,12 @@ class MessagesViewModel internal constructor(
         requestJob = modelScope.launch { load(key, replace = true, generation = generation) }
     }
 
+    fun retry() {
+        val state = _uiState.value
+        if (state.isBusy || state.errorMessage == null) return
+        if (state.failedOnLoadMore) loadMore() else refresh()
+    }
+
     fun loadMore() {
         val state = _uiState.value
         if (!state.isLoggedIn || state.isBusy || !state.hasMore) return
@@ -129,6 +136,7 @@ class MessagesViewModel internal constructor(
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = error.accountReadableMessage(),
+                        failedOnLoadMore = !replace,
                     )
                 }
             }

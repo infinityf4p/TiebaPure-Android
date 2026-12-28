@@ -83,10 +83,16 @@ fun FollowingUpdatesScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             when {
-                state.isInitialLoading -> AccountStatePane(ReaderState.Loading("正在加载关注更新"))
+                state.threads.isEmpty() && state.isBusy -> AccountStatePane(ReaderState.Loading("正在加载关注更新"))
                 state.threads.isEmpty() && state.errorMessage != null -> AccountStatePane(
                     ReaderState.Error("关注更新加载失败", state.errorMessage),
                     onRetry = onRetry,
+                )
+                state.threads.isEmpty() && state.unavailableUserCount > 0 -> AccountEmptyPane(
+                    title = "部分关注更新未能加载",
+                    message = "${state.unavailableUserCount} 位关注用户的帖子暂时无法加载",
+                    actionLabel = if (state.hasMore) "继续加载" else "刷新",
+                    onAction = if (state.hasMore) onLoadMore else onRefresh,
                 )
                 state.threads.isEmpty() -> AccountEmptyPane(
                     title = if (state.followedUserCount == 0 && !state.hasMore) "暂无关注用户" else "暂无新帖子",
