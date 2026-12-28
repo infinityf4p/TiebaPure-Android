@@ -54,13 +54,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.infinityf4p.tiebapure.core.designsystem.LocalTiebaPureDimensions
 import dev.infinityf4p.tiebapure.core.designsystem.ReaderCard
 import dev.infinityf4p.tiebapure.core.designsystem.ReaderInteractionStats
+import dev.infinityf4p.tiebapure.core.designsystem.ReaderState
+import dev.infinityf4p.tiebapure.core.designsystem.ReaderStatePane
 import dev.infinityf4p.tiebapure.core.designsystem.ThreadMediaPreview
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.designsystem.compactInteractionCount
@@ -114,12 +118,12 @@ fun HomeScreen(
     val retainedRefreshOffset = remember { Animatable(0f) }
     var handledRefreshRequest by remember { mutableLongStateOf(programmaticRefreshRequest) }
     var handledRefreshCommit by remember { mutableLongStateOf(uiState.refreshCommitVersion) }
-    val gestureRefreshOffset = HomeRefreshMotionPolicy.gestureContentOffsetDp(
+    fun gestureRefreshOffset() = HomeRefreshMotionPolicy.gestureContentOffsetDp(
         pullToRefreshState.distanceFraction,
     )
     LaunchedEffect(uiState.isRefreshing) {
         if (uiState.isRefreshing) {
-            retainedRefreshOffset.snapTo(maxOf(retainedRefreshOffset.value, gestureRefreshOffset))
+            retainedRefreshOffset.snapTo(maxOf(retainedRefreshOffset.value, gestureRefreshOffset()))
             retainedRefreshOffset.animateTo(
                 HomeRefreshMotionPolicy.heldContentDistanceDp,
                 tween(
@@ -156,7 +160,6 @@ fun HomeScreen(
         // A stable item key otherwise keeps the old first post anchored after new rows are prepended.
         listState.requestScrollToItem(0)
     }
-    val refreshContentOffset = maxOf(gestureRefreshOffset, retainedRefreshOffset.value)
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -175,42 +178,37 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .offset(y = refreshContentOffset.dp)
+                    // Only placement changes during the pull and rebound.
+                    .offset {
+                        val offset = maxOf(gestureRefreshOffset(), retainedRefreshOffset.value)
+                        IntOffset(0, offset.dp.roundToPx())
+                    }
                     .testTag("home-refresh-content"),
             ) {
                 when {
-                    uiState.isInitialLoading && uiState.threads.isEmpty() -> CenteredProgress("正在加载帖子")
-                    uiState.showsEmptyPageContinuation -> LazyColumn(
+                    uiState.threads.isEmpty() -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = listState,
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         item(key = "empty-page-message") {
-                            EmptyPageMessage(
-                                title = if (uiState.errorMessage == null) "暂无推荐" else "加载失败",
-                                message = uiState.errorMessage ?: "当前页暂无可显示内容。",
-                            )
+                            val state = when {
+                                uiState.isInitialLoading -> ReaderState.Loading("正在加载帖子")
+                                uiState.errorMessage != null -> ReaderState.Error("加载失败", uiState.errorMessage)
+                                uiState.showsEmptyPageContinuation -> ReaderState.Empty("暂无推荐", "当前页暂无可显示内容。")
+                                else -> ReaderState.Empty("暂无推荐", "下拉即可刷新推荐帖子。")
+                            }
+                            ReaderStatePane(state, onRetry = onRetry)
                         }
-                        item(key = "empty-page-continuation") {
-                            EmptyPageContinuation(
-                                isLoading = uiState.isRefreshing || uiState.isLoadingMore,
-                                error = uiState.errorMessage,
-                                onRetry = onRetry,
-                                onLoadMore = onLoadMore,
-                            )
+                        if (uiState.showsEmptyPageContinuation && !uiState.isInitialLoading && uiState.errorMessage == null) {
+                            item(key = "empty-page-continuation") {
+                                EmptyPageContinuation(
+                                    isLoading = uiState.isRefreshing || uiState.isLoadingMore,
+                                    onLoadMore = onLoadMore,
+                                )
+                            }
                         }
                     }
-                    uiState.errorMessage != null && uiState.threads.isEmpty() -> CenteredMessage(
-                        title = "加载失败",
-                        message = uiState.errorMessage,
-                        action = "重试",
-                        onAction = onRetry,
-                    )
-                    uiState.threads.isEmpty() -> CenteredMessage(
-                        title = "暂无推荐",
-                        message = "下拉即可刷新推荐帖子。",
-                        action = null,
-                        onAction = {},
-                    )
                     else -> LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -499,65 +497,18 @@ private fun FeedFooter(
 }
 
 @Composable
-private fun EmptyPageMessage(title: String, message: String) {
-    Column(
-        modifier = Modifier.fillMaxWidth().height(132.dp).padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(
-            message,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-    }
-}
-
-@Composable
-private fun EmptyPageContinuation(
-    isLoading: Boolean,
-    error: String?,
-    onRetry: () -> Unit,
-    onLoadMore: () -> Unit,
-) {
+private fun EmptyPageContinuation(isLoading: Boolean, onLoadMore: () -> Unit) {
     val modifier = Modifier
         .fillMaxWidth()
-        .height(48.dp)
+        .heightIn(min = 48.dp)
         .testTag("home-empty-page-load-more")
     if (isLoading) {
         Box(modifier, contentAlignment = Alignment.Center) {
             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
         }
     } else {
-        TextButton(onClick = if (error == null) onLoadMore else onRetry, modifier = modifier) {
-            Text(if (error == null) "继续加载" else "加载失败，点击重试")
-        }
-    }
-}
-
-@Composable
-private fun CenteredProgress(label: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
-            Text(label, modifier = Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun CenteredMessage(
-    title: String,
-    message: String,
-    action: String?,
-    onAction: () -> Unit,
-) {
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-            if (action != null) TextButton(onClick = onAction) { Text(action) }
+        TextButton(onClick = onLoadMore, modifier = modifier) {
+            Text("继续加载", textAlign = TextAlign.Center)
         }
     }
 }

@@ -2,10 +2,13 @@ package dev.infinityf4p.tiebapure.feature.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,7 +40,7 @@ import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.material.icons.outlined.ThumbUpOffAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,7 +60,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.infinityf4p.tiebapure.core.designsystem.ReaderNavigationRow
@@ -176,20 +182,14 @@ fun SettingsScreen(
     ) {
         item { ReaderSectionHeader("显示模式", trailing = appearanceLabel(state.settings.appearance)) }
         item {
-            Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SettingsAppearance.entries.forEach { appearance ->
-                    FilterChip(
-                        selected = state.settings.appearance == appearance,
-                        onClick = { onAppearanceChange(appearance) },
-                        label = { Text(appearanceLabel(appearance)) },
-                        leadingIcon = { Icon(appearanceIcon(appearance), contentDescription = null) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    )
-                }
-            }
+            SettingsChoices(
+                values = SettingsAppearance.entries,
+                selected = state.settings.appearance,
+                title = ::appearanceLabel,
+                onSelect = onAppearanceChange,
+                icon = ::appearanceIcon,
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp),
+            )
         }
         item {
             SettingsFooter("选择后会立即应用；跟随系统会随设备的外观设置自动切换。")
@@ -275,7 +275,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsSectionSurface(content: @Composable () -> Unit) {
-    androidx.compose.material3.Surface(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
         content = content,
@@ -493,18 +493,69 @@ private fun <T> ChoiceChipRow(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            values.forEach { value ->
-                FilterChip(
-                    selected = value == selected,
-                    onClick = { onSelect(value) },
-                    label = { Text(title(value)) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                )
+        SettingsChoices(values, selected, title, onSelect)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+internal fun <T> SettingsChoices(
+    values: List<T>,
+    selected: T,
+    title: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ((T) -> ImageVector)? = null,
+) {
+    if (values.isEmpty()) return
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelLarge
+    val widest = values.maxOf { measurer.measure(title(it), style, softWrap = false).size.width }
+    // Keep every label on one line when possible. Remove decorative icons
+    // before splitting choices into equal rows at accessibility font sizes.
+    val textWidth = with(LocalDensity.current) { widest.toDp() }
+    val gap = 8.dp
+    val chipWidth = textWidth + 24.dp
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = (values.size downTo 1).firstOrNull { count ->
+            values.size % count == 0 && chipWidth * count + gap * (count - 1) <= maxWidth
+        } ?: 1
+        val showIcon = icon != null && (chipWidth + 26.dp) * columns + gap * (columns - 1) <= maxWidth
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            values.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    row.forEach { value ->
+                        val active = value == selected
+                        val colors = MaterialTheme.colorScheme
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = MaterialTheme.shapes.small,
+                            color = if (active) colors.secondaryContainer else colors.surface,
+                            border = if (active) null else BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .selectable(active, role = Role.RadioButton, onClick = { onSelect(value) })
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (showIcon) {
+                                    Icon(icon(value), contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(title(value), textAlign = TextAlign.Center, style = style)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    HorizontalDivider()
 }
 
 @Composable

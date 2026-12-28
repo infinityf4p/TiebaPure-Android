@@ -1,6 +1,13 @@
 package dev.infinityf4p.tiebapure.feature.settings
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -24,6 +31,28 @@ import org.junit.Test
 
 class SettingsScreenTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun narrowChoicesKeepTheirCentersAlignedAndReflowForLargeText() {
+        val largeText = mutableStateOf(false)
+        val selected = mutableStateOf("跟随系统")
+        val labels = listOf("跟随系统", "浅色", "深色")
+        ui.setContent {
+            val scale = if (largeText.value) 2f else 1f
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                TiebaPureTheme {
+                    SettingsChoices(labels, selected.value, { it }, { selected.value = it }, Modifier.width(288.dp))
+                }
+            }
+        }
+        fun bounds() = labels.map { ui.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        val compact = bounds()
+        compact.forEach { assertEquals(compact.first().top, it.top) }
+        ui.runOnIdle { largeText.value = true }
+        val expanded = bounds()
+        expanded.zipWithNext().forEach { (first, second) -> check(first.bottom <= second.top) }
+        ui.onNodeWithText("深色").performClick().assertIsSelected()
+        ui.runOnIdle { assertEquals("深色", selected.value) }
+    }
 
     @Test fun writeSwitchesExposeIndependentStatesAndToggleFromTheLabel() {
         val values = mutableStateOf(SettingsValues())

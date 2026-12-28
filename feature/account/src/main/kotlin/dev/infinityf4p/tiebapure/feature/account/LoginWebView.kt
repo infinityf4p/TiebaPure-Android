@@ -24,7 +24,6 @@ internal fun secureLoginWebView(
     val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
     return IsolatedLoginWebView(context).apply {
         settings.javaScriptEnabled = true
-        settings.databaseEnabled = false
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.allowFileAccess = false
         settings.allowContentAccess = false
@@ -203,6 +202,8 @@ private val qrPageLayout = """
       document.head.appendChild(style);
       function center() {
         var height = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        // Android WebView can resolve 100vh to zero when it replaces the desktop viewport.
+        card.parentElement.style.minHeight = height > card.offsetHeight ? Math.floor(height) + 'px' : '';
         if (height >= 350) {
           window.scrollTo(0, 0);
           return;
@@ -210,7 +211,13 @@ private val qrPageLayout = """
         var code = card.querySelector('.tang-pass-qrcode-img');
         if (!code || !code.offsetHeight) return;
         code.scrollIntoView({block: 'center', inline: 'center'});
-        if (!window.visualViewport) window.scrollBy(0, -12);
+        if (!window.visualViewport) {
+          window.scrollBy(0, -12);
+        } else {
+          // Center within the visible area even when the layout viewport is scaled.
+          var bounds = code.getBoundingClientRect();
+          window.scrollBy(0, Math.round((bounds.top + bounds.bottom - height) / 2));
+        }
       }
       requestAnimationFrame(center);
       window.addEventListener('load', center);

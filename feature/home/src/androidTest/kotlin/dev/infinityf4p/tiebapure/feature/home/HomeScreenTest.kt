@@ -76,6 +76,31 @@ class HomeScreenTest {
     }
 
     @Test
+    fun emptyFeedCentersErrorAndExposesOneRetryInsteadOfPagination() {
+        var retryCalls = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                HomeScreen(
+                    HomeUiState(threads = emptyList(), errorMessage = "请检查网络连接", hasMore = true),
+                    HomeCallbacks(),
+                    onRefresh = {},
+                    onRetry = { retryCalls++ },
+                    onLoadMore = { error("Unexpected pagination") },
+                )
+            }
+        }
+        val viewport = composeRule.onNodeWithTag("home-feed").getUnclippedBoundsInRoot()
+        val title = composeRule.onNodeWithText("加载失败").getUnclippedBoundsInRoot()
+        val retry = composeRule.onNodeWithText("重试")
+        val button = retry.getUnclippedBoundsInRoot()
+        assertEquals((viewport.left.value + viewport.right.value) / 2, (title.left.value + title.right.value) / 2, 1f)
+        assertEquals((viewport.top.value + viewport.bottom.value) / 2, (title.top.value + button.bottom.value) / 2, 2f)
+        composeRule.onNodeWithTag("home-empty-page-load-more").assertDoesNotExist()
+        retry.assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(1, retryCalls) }
+    }
+
+    @Test
     fun cachedErrorUsesRetryInsteadOfLoadMore() {
         var retryCalls = 0
         var loadMoreCalls = 0

@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -233,8 +234,8 @@ fun ThreadScreen(
     isSaved: Boolean = false,
     onSaveImage: ImageSaveAction? = null,
 ) {
-    var gallery by remember { mutableStateOf<GallerySelection?>(null) }
-    var video by remember { mutableStateOf<VideoContent?>(null) }
+    var gallery by retain { mutableStateOf<GallerySelection?>(null) }
+    var video by retain { mutableStateOf<VideoContent?>(null) }
     val actionVisibility = capabilities.actionVisibility(hasPage = state.page != null)
     val replySettings = onOpenReplySettings?.takeIf { state.page != null && !capabilities.canReply }
     val listState = rememberLazyListState()

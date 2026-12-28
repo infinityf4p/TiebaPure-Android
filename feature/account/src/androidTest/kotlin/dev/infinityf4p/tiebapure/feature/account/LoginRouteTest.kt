@@ -4,6 +4,7 @@ import android.webkit.CookieManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -97,6 +98,7 @@ class LoginRouteTest {
 
     @Test
     fun qrWebViewWaitsForTiebaCompletionBeforeValidatingOnce() {
+        val pageHeight = mutableStateOf(164.dp)
         val loaded = AtomicInteger()
         val validated = AtomicInteger()
         var error: String? = null
@@ -120,7 +122,7 @@ class LoginRouteTest {
         }
         composeRule.setContent {
             AndroidView(
-                modifier = Modifier.requiredSize(320.dp, 164.dp),
+                modifier = Modifier.requiredSize(320.dp, pageHeight.value),
                 factory = { context ->
                     page = secureLoginWebView(
                         context = context,
@@ -153,19 +155,34 @@ class LoginRouteTest {
             composeRule.waitUntil(10_000) { loaded.get() > 0 }
             // Reproduce a landscape WebView on a 320 dp phone. Read only
             // the dimensions of the local placeholder, with networking off.
-            val fits = AtomicBoolean()
-            val checkLayout = """
+            fun awaitLayout(script: String) {
+                val fits = AtomicBoolean()
+                composeRule.waitUntil(5_000) {
+                    composeRule.runOnUiThread {
+                        page.evaluateJavascript(script) { fits.set(it == "true") }
+                    }
+                    fits.get()
+                }
+            }
+            val compactLayout = """
                 (function () {
                   var r = document.querySelector('.tang-pass-qrcode-img').getBoundingClientRect();
                   return r.left >= 4 && r.right <= 316 && r.top >= 4 && r.bottom <= 160;
                 })();
             """.trimIndent()
-            composeRule.waitUntil(5_000) {
-                composeRule.runOnUiThread {
-                    page.evaluateJavascript(checkLayout) { fits.set(it == "true") }
-                }
-                fits.get()
-            }
+            awaitLayout(compactLayout)
+            composeRule.runOnIdle { pageHeight.value = 640.dp }
+            awaitLayout(
+                """
+                (function () {
+                  var r = document.querySelector('.login-form').getBoundingClientRect();
+                  var h = window.visualViewport ? visualViewport.height : innerHeight;
+                  return h > 600 && Math.abs(r.top + r.bottom - h) < 4;
+                })();
+                """.trimIndent(),
+            )
+            composeRule.runOnIdle { pageHeight.value = 164.dp }
+            awaitLayout(compactLayout)
             composeRule.runOnIdle {
                 assertEquals(0, validated.get())
                 assertNull(error)

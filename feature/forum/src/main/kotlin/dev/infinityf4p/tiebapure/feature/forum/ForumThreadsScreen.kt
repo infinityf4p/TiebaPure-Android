@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -253,7 +254,7 @@ fun ForumThreadsScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                     .clickable(onClick = onTogglePinned)
                                     .padding(horizontal = 16.dp),
@@ -275,13 +276,17 @@ fun ForumThreadsScreen(
                     }
                     if (uiState.threads.isEmpty()) {
                         item(key = "empty-page-message") {
-                            Box(Modifier.fillMaxWidth().height(132.dp), Alignment.Center) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp).padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
                                     uiState.errorMessage ?: if (uiState.hasMore) {
                                         "当前页暂无可显示帖子"
                                     } else {
                                         "暂无帖子\n下拉即可刷新本吧帖子"
                                     },
+                                    textAlign = TextAlign.Center,
                                     color = if (uiState.errorMessage == null) {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     } else {
@@ -435,7 +440,7 @@ private fun EmptyPageContinuation(
 ) {
     val modifier = Modifier
         .fillMaxWidth()
-        .height(48.dp)
+        .heightIn(min = 48.dp)
         .testTag("forum-empty-page-load-more")
     if (isLoading) {
         Box(modifier, contentAlignment = Alignment.Center) {
@@ -443,7 +448,7 @@ private fun EmptyPageContinuation(
         }
     } else {
         TextButton(onClick = if (error == null) onLoadMore else onRetry, modifier = modifier) {
-            Text(if (error == null) "继续加载" else "加载失败，点击重试")
+            Text(if (error == null) "继续加载" else "加载失败，点击重试", textAlign = TextAlign.Center)
         }
     }
 }
