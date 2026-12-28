@@ -41,8 +41,8 @@ android {
         applicationId = "dev.infinityf4p.tiebapure"
         minSdk = 23
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.1.1"
+        versionCode = 7
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
