@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "dev.infinityf4p.tiebapure.core.data"
     compileSdk = 36
+    testOptions.targetSdk = compileSdk
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
