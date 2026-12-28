@@ -1,5 +1,7 @@
 # TiebaPure Android 工程复核与兼容性测试
 
+> 本文是阶段性记录，分支、版本号与测试数字以当时为准。最终合入范围及回归结果见 [1.2.0 版本说明](release-1.2.0.md)。
+
 核对时间为 2026-12-28 UTC。基于 [main 的 d7e3988](https://github.com/infinityf4p/TiebaPure-Android/commit/d7e398828b2643e090f414fc6d2eda85d776a445)，本轮业务代码截至 `765d7eb`。首轮 [39 个 PR、3 个 Issue 的逐项意见和复现过程](review-2026-12-27.md) 继续保留。以下补充全工程复核、新增修复和最后一次验证。所有结论对应本地分支和测试包。
 
 ## 用户可以看到的变化
