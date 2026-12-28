@@ -11,12 +11,15 @@ enum class OfflineMediaKind { Image, Video, Voice }
 /** Allows local playback only from private roots registered by the application. */
 object OfflineMediaPolicy {
     private const val MAXIMUM_LOCAL_MEDIA_BYTES = 512L * 1_024 * 1_024
-    private val roots = CopyOnWriteArraySet<File>()
+    private data class Root(val registeredPrefix: String, val canonicalPrefix: String)
+    private val roots = CopyOnWriteArraySet<Root>()
 
     fun registerRoot(root: File) {
         val canonical = root.canonicalFile
         check(canonical.isDirectory || canonical.mkdirs()) { "Unable to prepare offline media directory" }
-        roots += canonical
+        // Older Android releases can expose /data/user/0 through a link to /data/data.
+        // Only routing accepts the alias. File access always checks the resolved path.
+        roots += Root(root.absolutePath + File.separator, canonical.path + File.separator)
     }
 
     /** A cheap routing hint only. A file must still pass resolve and per-kind validation. */
@@ -26,7 +29,8 @@ object OfflineMediaPolicy {
     // still resolve symlinks and check the actual size and type before any use.
     internal fun isCandidate(rawUrl: String): Boolean {
         val path = localPath(rawUrl) ?: return false
-        return isInRoot(path) && path.split('/').none { it == ".." || it == "." }
+        return roots.any { path.startsWith(it.registeredPrefix) || path.startsWith(it.canonicalPrefix) } &&
+            path.split('/').none { it == ".." || it == "." }
     }
 
     private fun localPath(rawUrl: String?): String? {
@@ -36,7 +40,7 @@ object OfflineMediaPolicy {
         return uri.path?.takeIf { it.startsWith('/') }
     }
 
-    private fun isInRoot(path: String): Boolean = roots.any { path.startsWith(it.path + File.separator) }
+    private fun isInRoot(path: String): Boolean = roots.any { path.startsWith(it.canonicalPrefix) }
 
     internal suspend fun playbackFile(rawUrl: String, kind: OfflineMediaKind): File? {
         if (!isFileUrl(rawUrl)) return null

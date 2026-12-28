@@ -48,6 +48,28 @@ class OfflineMediaDeviceTest {
         assertTrue(outside.exists())
     }
 
+    @Test fun registeredDirectoryAliasesAreCandidatesButDoNotReplaceCanonicalChecks() = withRoot { context, root ->
+        val alias = File(context.cacheDir, "media-link")
+        android.system.Os.symlink(root.absolutePath, alias.absolutePath)
+        OfflineMediaPolicy.registerRoot(alias)
+        val image = File(root, "local.gif").apply { writeText("GIF89a...") }
+        val url = Uri.fromFile(File(alias, image.name)).toString()
+        assertTrue(OfflineMediaPolicy.isCandidate(url))
+        assertTrue(OfflineMediaPolicy.isCandidate(Uri.fromFile(image.canonicalFile).toString()))
+        assertEquals(image.canonicalFile, OfflineMediaPolicy.resolve(url))
+
+        // The old link name must not authorize access to a new destination.
+        check(alias.delete())
+        val other = File(context.cacheDir, "other").apply { check(mkdir()) }
+        File(other, image.name).writeText("GIF89a...")
+        android.system.Os.symlink(other.absolutePath, alias.absolutePath)
+        try {
+            assertTrue(OfflineMediaPolicy.resolve(url) == null)
+        } finally {
+            check(alias.delete())
+        }
+    }
+
     @Test fun exportingFromOfflineStorageReleasesOnlyTheCopy() = withRoot { context, root ->
         val image = File(root, "local").apply { writeText("GIF89a...") }
         val uri = Uri.fromFile(image).toString()
