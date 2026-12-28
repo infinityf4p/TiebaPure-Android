@@ -122,8 +122,9 @@ internal object TiebaAccountJsonMapper {
             .objects().map(::user)
         val current = if (kind == UserRelationshipKind.Following) root.int("pn") else page?.int("current_page") ?: 0
         val total = if (kind == UserRelationshipKind.Following) root.int("total_follow_num") else page?.int("total_count") ?: items.size
-        val more = if (kind == UserRelationshipKind.Following) root.int("has_more") != 0 else page?.int("has_more") != 0
-        return UserRelationshipPage(items, maxOf(current, requestedPage), total.coerceAtLeast(0), more)
+        val position = maxOf(current, requestedPage)
+        val metadata = if (kind == UserRelationshipKind.Following) root else page
+        return UserRelationshipPage(items, position, total.coerceAtLeast(0), metadata.hasNextPage(position))
     }
 
     fun forumId(payload: String): Long {
@@ -136,8 +137,9 @@ internal object TiebaAccountJsonMapper {
     fun membership(payload: String, forumId: Long): ForumMembership {
         val root = root(payload)
         validate(root.requiredInt("error_code"), firstNonBlank(root.string("error_msg"), root.string("error"), root.string("errmsg")))
-        val followed = root.obj("data")?.obj("user_forum_info")?.requiredInt("is_follow") != 0
-        return ForumMembership(forumId, followed)
+        val info = root.obj("data")?.obj("user_forum_info")
+            ?: throw TiebaNetworkException.Decode(IllegalArgumentException("Missing user_forum_info"))
+        return ForumMembership(forumId, info.requiredInt("is_follow") != 0)
     }
 
     fun favorites(payload: String, requestedPage: Int): AccountThreadFavoritesPage {
@@ -187,7 +189,8 @@ internal object TiebaAccountJsonMapper {
             )
         }.orEmpty()
         val page = root.obj("page")
-        return MessagePage(items, maxOf(page?.int("current_page") ?: 0, requestedPage), page?.int("has_more") != 0)
+        val position = maxOf(page?.int("current_page") ?: 0, requestedPage)
+        return MessagePage(items, position, page.hasNextPage(position))
     }
 
     fun validateMutation(payload: String) {
@@ -301,6 +304,9 @@ internal object TiebaAccountJsonMapper {
     }
 
     private fun validate(code: Int, message: String) = TiebaResponseValidator.validate(code, message)
+    private fun JsonObject?.hasNextPage(position: Int) =
+        position < Int.MAX_VALUE && (this?.int("has_more") ?: 0) != 0
+
     private fun JsonObject.obj(key: String) = get(key) as? JsonObject
     private fun JsonObject.array(key: String) = get(key) as? JsonArray ?: JsonArray(emptyList())
     private fun JsonArray.objects() = mapNotNull { it as? JsonObject }

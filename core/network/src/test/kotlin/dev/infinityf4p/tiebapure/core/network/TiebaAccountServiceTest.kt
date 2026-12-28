@@ -16,6 +16,47 @@ import okhttp3.OkHttpClient
 
 class TiebaAccountServiceTest {
     @Test
+    fun incompleteMembershipCannotBeMistakenForAnAlreadyFollowedForum() {
+        for (data in listOf("null", "{}", """{"user_forum_info":{}}""")) {
+            assertFailsWith<TiebaNetworkException.Decode> {
+                TiebaAccountJsonMapper.membership("""{"error_code":0,"data":$data}""", 42)
+            }
+        }
+        for (flag in 0..1) {
+            val response = """{"error_code":0,"data":{"user_forum_info":{"is_follow":"$flag"}}}"""
+            assertEquals(flag == 1, TiebaAccountJsonMapper.membership(response, 42).isFollowed)
+        }
+    }
+
+    @Test
+    fun missingPageDoesNotInventMoreMessagesOrFollowers() {
+        val response = """{"error_code":0,"reply_list":[{"thread_id":42}],"user_list":[{"id":7}]}"""
+        val messages = TiebaAccountJsonMapper.messages(response, MessageKind.Reply, 3)
+        val followers = TiebaAccountJsonMapper.relationships(response, UserRelationshipKind.Followers, 3)
+        assertEquals(42L, messages.messages.single().threadId)
+        assertEquals(7L, followers.users.single().id)
+        assertEquals(3, messages.currentPage)
+        assertEquals(3, followers.currentPage)
+        assertFalse(messages.hasMore)
+        assertFalse(followers.hasMore)
+    }
+
+    @Test
+    fun accountPaginationRespectsTheRequestedPageAndStopsAtTheProtocolLimit() {
+        for (page in listOf(1, Int.MAX_VALUE)) {
+            val body = """{"error_code":0,"pn":$page,"has_more":1,"page":{"current_page":$page,"has_more":1}}"""
+            val messages = TiebaAccountJsonMapper.messages(body, MessageKind.Mention, 3)
+            assertEquals(maxOf(3, page), messages.currentPage)
+            assertEquals(page != Int.MAX_VALUE, messages.hasMore)
+            for (kind in UserRelationshipKind.entries) {
+                val users = TiebaAccountJsonMapper.relationships(body, kind, 3)
+                assertEquals(maxOf(3, page), users.currentPage)
+                assertEquals(page != Int.MAX_VALUE, users.hasMore)
+            }
+        }
+    }
+
+    @Test
     fun followedForumsLoadsEveryPageAndDeduplicatesForums() = withServer { server, client ->
         server.enqueue(MockResponse.Builder().body(
             """{"error_code":"0","has_more":"1","forum_list":{"non-gconforum":[{"id":"1","name":"first","avatar":"http://example.com/first.png"}],"gconforum":[{"id":"2","name":"circle"}]}}""",

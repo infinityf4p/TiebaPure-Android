@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -52,14 +51,16 @@ class MeViewModel internal constructor(
 
     init {
         modelScope.launch {
-            combine(repository.session, repository.browsingHistory) { session, history ->
-                session to history
-            }.catch { error ->
+            repository.session.catch { error ->
                 if (error is CancellationException) throw error
                 _uiState.update {
-                    it.copy(loginStatus = AccountLoginStatus.Failed(error.accountReadableMessage()))
+                    it.copy(
+                        loginStatus = AccountLoginStatus.Failed(error.accountReadableMessage()),
+                        savedAccounts = emptyList(),
+                        maximumSavedAccountCount = 0,
+                    )
                 }
-            }.collect { (session, history) ->
+            }.collect { session ->
                 _uiState.update {
                     it.copy(
                         loginStatus = session.activeAccount
@@ -67,78 +68,67 @@ class MeViewModel internal constructor(
                             ?: AccountLoginStatus.LoggedOut,
                         savedAccounts = session.savedAccounts,
                         maximumSavedAccountCount = session.maximumSavedAccountCount,
-                        visibleHistoryCount = history.size,
                     )
                 }
             }
         }
-    }
-
-    fun logout() {
-        if (_uiState.value.isAccountActionInProgress) return
-        _uiState.update { it.copy(isLoggingOut = true, accountActionErrorMessage = null) }
+        // History is an optional badge. A delayed or broken Room query must
+        // never hide the account switcher or terminate session observation.
         modelScope.launch {
-            runCatching { repository.logout() }
-                .onSuccess {
-                    _uiState.update { it.copy(isLoggingOut = false) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            isLoggingOut = false,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
+            repository.browsingHistory.catch { error ->
+                if (error is CancellationException) throw error
+                emit(emptyList())
+            }.collect { history ->
+                _uiState.update { it.copy(visibleHistoryCount = history.size) }
+            }
         }
     }
+
+    fun logout() = runAccountAction(loggingOut = true) { repository.logout() }
 
     fun switchAccount(accountId: String) {
-        val snapshot = _uiState.value
-        if (snapshot.isAccountActionInProgress) return
-        if (snapshot.savedAccounts.none { it.id == accountId && !it.isActive }) return
-        _uiState.update {
-            it.copy(switchingAccountId = accountId, accountActionErrorMessage = null)
-        }
-        modelScope.launch {
-            runCatching { repository.switchAccount(accountId) }
-                .onSuccess {
-                    _uiState.update { it.copy(switchingAccountId = null) }
-                }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            switchingAccountId = null,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
-        }
+        if (_uiState.value.savedAccounts.none { it.id == accountId && !it.isActive }) return
+        runAccountAction(switchingId = accountId) { repository.switchAccount(accountId) }
     }
 
     fun removeAccount(accountId: String) {
-        val snapshot = _uiState.value
-        if (snapshot.isAccountActionInProgress) return
-        if (snapshot.savedAccounts.none { it.id == accountId }) return
+        if (_uiState.value.savedAccounts.none { it.id == accountId }) return
+        runAccountAction(removingId = accountId) { repository.removeAccount(accountId) }
+    }
+
+    private fun runAccountAction(
+        loggingOut: Boolean = false,
+        switchingId: String? = null,
+        removingId: String? = null,
+        action: suspend () -> Unit,
+    ) {
         _uiState.update {
-            it.copy(removingAccountId = accountId, accountActionErrorMessage = null)
+            if (it.isAccountActionInProgress) return
+            it.copy(
+                isLoggingOut = loggingOut,
+                switchingAccountId = switchingId,
+                removingAccountId = removingId,
+                accountActionErrorMessage = null,
+            )
         }
         modelScope.launch {
-            runCatching { repository.removeAccount(accountId) }
-                .onSuccess {
-                    _uiState.update { it.copy(removingAccountId = null) }
+            var failure: String? = null
+            try {
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failure = error.accountReadableMessage()
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isLoggingOut = false,
+                        switchingAccountId = null,
+                        removingAccountId = null,
+                        accountActionErrorMessage = failure,
+                    )
                 }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    _uiState.update {
-                        it.copy(
-                            removingAccountId = null,
-                            accountActionErrorMessage = error.accountReadableMessage(),
-                        )
-                    }
-                }
+            }
         }
     }
 
