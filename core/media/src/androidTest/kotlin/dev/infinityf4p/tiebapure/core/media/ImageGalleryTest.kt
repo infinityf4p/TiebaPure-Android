@@ -23,6 +23,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.infinityf4p.tiebapure.core.designsystem.ThreadMediaPreviewAction
 import dev.infinityf4p.tiebapure.core.designsystem.TiebaPureTheme
 import dev.infinityf4p.tiebapure.core.model.ImageContent
 import java.io.File
@@ -37,6 +38,23 @@ import org.junit.runner.RunWith
 class ImageGalleryTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun threadPreviewDialogOpensTheSelectedImageAndForwardsDismissal() {
+        var dismissals = 0
+        composeRule.setContent {
+            TiebaPureTheme {
+                ThreadMediaPreviewDialog(
+                    action = ThreadMediaPreviewAction.Images(listOf(image(null, null), image(null, null)), 1),
+                    onDismiss = { dismissals++ },
+                    onDownloadImage = { error("No download requested") },
+                )
+            }
+        }
+        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        composeRule.onNodeWithTag("image-gallery-close").performClick()
+        composeRule.runOnIdle { check(dismissals == 1) }
+    }
 
     @Test
     fun showsPageSourceAndUnavailableOriginalWithoutNetwork() {
