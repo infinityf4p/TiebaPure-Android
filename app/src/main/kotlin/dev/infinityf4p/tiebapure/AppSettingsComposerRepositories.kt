@@ -248,6 +248,7 @@ class AutomaticSignStore(
     @Synchronized
     fun markCompletedToday(accountId: String): Boolean {
         require(accountId.isNotBlank())
+        // The caller reports failed writes. KTX edit(commit = true) omits commit's Boolean.
         return preferences.edit()
             .putString(accountKey(accountId), automaticSignCompletionMarker(nowEpochMilliseconds()))
             .commit()
