@@ -232,10 +232,10 @@ internal fun TiebaPureApp(
     container: AppContainer,
     settings: AppSettings,
     externalNavigationEvent: ExternalNavigationEvent? = null,
+    rootNavController: NavHostController = rememberNavController(),
     onExternalNavigationConsumed: (Long) -> Unit = {},
 ) {
     val sessionExpirationNotice by container.sessionExpiration.notice.collectAsStateWithLifecycle()
-    val rootNavController = rememberNavController()
     val listPaneNavController = rememberNavController()
     var selectedDestination by rememberSaveable { mutableStateOf(RootDestination.Home) }
     var homeRefreshRequest by rememberSaveable { mutableLongStateOf(0L) }
@@ -268,26 +268,25 @@ internal fun TiebaPureApp(
         }
         val availableWidth = (maxWidth - horizontalSafeDrawing).coerceAtLeast(0.dp)
         val widthClass = windowWidthFor(availableWidth)
-        LaunchedEffect(widthClass, selectedDestination) {
-            if (widthClass == TiebaPureWindowWidth.Expanded) {
-                listPaneNavController.navigateToRoot(selectedDestination)
+        val expanded = widthClass == TiebaPureWindowWidth.Expanded
+        val navigateToRoot: (RootDestination) -> Unit = { destination ->
+            val primaryEntry = if (expanded) listPaneBackStackEntry else rootBackStackEntry
+            if (shouldRequestHomeRefresh(
+                    selectedRootRoute = selectedDestination.route,
+                    tappedRootRoute = destination.route,
+                    primaryRoute = primaryEntry?.destination?.route,
+                    detailRoute = if (expanded) rootBackStackEntry?.destination?.route else null,
+                )
+            ) {
+                homeRefreshRequest += 1
+            } else {
+                selectedDestination = destination
+                rootNavController.navigateToRoot(destination)
             }
         }
-        when (widthClass) {
-            TiebaPureWindowWidth.Compact -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        rootNavController.navigateToRoot(destination)
-                    }
-                }
+
+        when {
+            widthClass == TiebaPureWindowWidth.Compact -> {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -304,106 +303,69 @@ internal fun TiebaPureApp(
                     )
                 }
             }
-
-            TiebaPureWindowWidth.Medium -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        rootNavController.navigateToRoot(destination)
-                    }
-                }
-                if (composerHasFocus) {
+            composerHasFocus -> AppNavigationHost(
+                container = container,
+                settings = settings,
+                navController = rootNavController,
+                onSelectRoot = navigateToRoot,
+                homeRefreshRequest = homeRefreshRequest,
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            )
+            !expanded -> {
+                Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    RootNavigationRail(selectedDestination, navigateToRoot)
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     AppNavigationHost(
                         container = container,
                         settings = settings,
                         navController = rootNavController,
                         onSelectRoot = navigateToRoot,
                         homeRefreshRequest = homeRefreshRequest,
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        RootNavigationRail(selectedDestination, navigateToRoot)
-                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
                 }
             }
-
-            TiebaPureWindowWidth.Expanded -> {
-                val navigateToRoot: (RootDestination) -> Unit = { destination ->
-                    if (shouldRequestHomeRefresh(
-                            selectedRootRoute = selectedDestination.route,
-                            tappedRootRoute = destination.route,
-                            primaryRoute = listPaneBackStackEntry?.destination?.route,
-                            detailRoute = rootBackStackEntry?.destination?.route,
-                        )
-                    ) {
-                        homeRefreshRequest += 1
-                    } else {
-                        selectedDestination = destination
-                        listPaneNavController.navigateToRoot(destination)
-                        rootNavController.navigateToRoot(destination)
+            else -> {
+                // The composer deliberately omits the list. Only sync after
+                // this pane has installed its NavHost, including on resize.
+                LaunchedEffect(selectedDestination) {
+                    if (listPaneNavController.currentDestination?.route != selectedDestination.route) {
+                        listPaneNavController.navigateToRoot(selectedDestination)
                     }
                 }
-                if (composerHasFocus) {
+                val panes = expandedPaneWidthsFor(availableWidth)
+                Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    RootNavigationRail(
+                        selected = selectedDestination,
+                        onSelected = navigateToRoot,
+                        modifier = Modifier.width(ExpandedNavigationRailWidth),
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.width(ExpandedPaneDividerWidth),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    AppNavigationHost(
+                        container = container,
+                        settings = settings,
+                        navController = listPaneNavController,
+                        destinationNavController = rootNavController,
+                        onSelectRoot = navigateToRoot,
+                        homeRefreshRequest = homeRefreshRequest,
+                        modifier = Modifier.width(panes.list),
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.width(ExpandedPaneDividerWidth),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
                     AppNavigationHost(
                         container = container,
                         settings = settings,
                         navController = rootNavController,
                         onSelectRoot = navigateToRoot,
                         homeRefreshRequest = homeRefreshRequest,
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                        modifier = Modifier.width(panes.detail),
+                        rootDestinationsAsEmpty = true,
                     )
-                } else {
-                    val panes = expandedPaneWidthsFor(availableWidth)
-                    Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        RootNavigationRail(
-                            selected = selectedDestination,
-                            onSelected = navigateToRoot,
-                            modifier = Modifier.width(ExpandedNavigationRailWidth),
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.width(ExpandedPaneDividerWidth),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = listPaneNavController,
-                            destinationNavController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.width(panes.list),
-                        )
-                        VerticalDivider(
-                            modifier = Modifier.width(ExpandedPaneDividerWidth),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        AppNavigationHost(
-                            container = container,
-                            settings = settings,
-                            navController = rootNavController,
-                            onSelectRoot = navigateToRoot,
-                            homeRefreshRequest = homeRefreshRequest,
-                            modifier = Modifier.width(panes.detail),
-                            rootDestinationsAsEmpty = true,
-                        )
-                    }
                 }
             }
         }

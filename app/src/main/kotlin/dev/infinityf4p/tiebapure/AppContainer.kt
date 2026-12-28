@@ -40,7 +40,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class AppContainer(context: Context) {
+class AppContainer internal constructor(context: Context, transport: TiebaTransport) {
+    constructor(context: Context) : this(context, TiebaTransport(TiebaHttpClientFactory.create()))
+
     private val appContext = context.applicationContext
     private val credentialVault = AccountCredentialVault(appContext)
     val settings = AppSettingsStore(appContext)
@@ -54,7 +56,6 @@ class AppContainer(context: Context) {
     val readerFonts = AppReaderFontStore(appContext)
 
     private val requestBuilder = TiebaRequestBuilder(deviceProfile(appContext))
-    private val transport = TiebaTransport(TiebaHttpClientFactory.create())
     private val readService = DefaultTiebaReadService(
         transport = transport,
         requestBuilder = requestBuilder,
