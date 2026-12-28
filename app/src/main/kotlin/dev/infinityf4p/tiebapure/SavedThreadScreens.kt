@@ -1,5 +1,6 @@
 package dev.infinityf4p.tiebapure
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,12 +26,12 @@ import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,20 +57,23 @@ import dev.infinityf4p.tiebapure.core.media.ImageSaveAction
 import dev.infinityf4p.tiebapure.core.model.Forum
 import dev.infinityf4p.tiebapure.core.model.ImageContent
 import dev.infinityf4p.tiebapure.core.model.ReadingPreferences
-import dev.infinityf4p.tiebapure.core.model.Subpost
 import dev.infinityf4p.tiebapure.core.model.ThreadPage
 import dev.infinityf4p.tiebapure.core.model.ThreadReplySort
 import dev.infinityf4p.tiebapure.feature.thread.LocalReadingPreferences
 import dev.infinityf4p.tiebapure.feature.thread.SubpostUiState
 import dev.infinityf4p.tiebapure.feature.thread.ThreadCapabilities
-import dev.infinityf4p.tiebapure.feature.thread.ThreadReplyTarget
 import dev.infinityf4p.tiebapure.feature.thread.ThreadScreen
 import dev.infinityf4p.tiebapure.feature.thread.ThreadUiState
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private const val SAVED_THREAD_BACKUP_MIME_TYPE = "application/vnd.infinityf4p.tiebapure.backup"
+
+private data class LibraryNotice(val text: String, val isError: Boolean = false)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,11 +83,14 @@ fun SavedThreadsRoute(
     onOpen: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val entries by repository.entries.collectAsStateWithLifecycle(initialValue = emptyList())
+    var readAttempt by remember(repository) { mutableStateOf(0) }
+    val library by remember(repository, readAttempt) {
+        repository.entries.map { Result.success(it) }.catch { emit(Result.failure(it)) }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val entries = library?.getOrNull().orEmpty()
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<LibraryNotice?>(null) }
     val storageBytes = remember(entries) {
         entries.sumOf { it.mediaBytes + it.snapshotBytes }
     }
@@ -92,17 +99,41 @@ fun SavedThreadsRoute(
     var pendingImportUri by remember { mutableStateOf<String?>(null) }
     var confirmsClear by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<SavedThreadListItem?>(null) }
+
+    fun perform(failure: String, action: suspend () -> String) {
+        if (isWorking) return
+        isWorking = true
+        notice = null
+        scope.launch {
+            try {
+                notice = LibraryNotice(action())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notice = LibraryNotice(error.message?.takeIf(String::isNotBlank) ?: failure, isError = true)
+            } finally {
+                isWorking = false
+            }
+        }
+    }
+
+    fun openPicker(action: () -> Unit) {
+        menuExpanded = false
+        notice = null
+        try {
+            action()
+        } catch (_: ActivityNotFoundException) {
+            notice = LibraryNotice("无法打开系统文件选择器。", isError = true)
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(SAVED_THREAD_BACKUP_MIME_TYPE),
     ) { uri ->
-        uri?.let {
-            scope.launch {
-                isWorking = true
-                errorMessage = null
-                runCatching { repository.exportBackup(it.toString()) }
-                    .onSuccess { count -> statusMessage = "已导出 $count 个本地帖子。" }
-                    .onFailure { errorMessage = it.message ?: "导出失败。" }
-                isWorking = false
+        if (uri != null) {
+            perform("导出失败。") {
+                val count = repository.exportBackup(uri.toString())
+                "已导出 $count 个本地帖子。"
             }
         }
     }
@@ -142,19 +173,13 @@ fun SavedThreadsRoute(
                                 enabled = entries.isNotEmpty(),
                                 onClick = {
                                     menuExpanded = false
-                                    scope.launch {
-                                        isWorking = true
-                                        errorMessage = null
-                                        runCatching { repository.checkForUpdates() }
-                                            .onSuccess { result ->
-                                                statusMessage = if (result.newReplies == 0) {
-                                                    "已检查 ${result.checkedThreads} 个帖子，没有新回复。"
-                                                } else {
-                                                    "${result.changedThreads} 个帖子共有 ${result.newReplies} 条新回复。"
-                                                }
-                                            }
-                                            .onFailure { errorMessage = it.message ?: "更新检查失败。" }
-                                        isWorking = false
+                                    perform("更新检查失败。") {
+                                        val result = repository.checkForUpdates()
+                                        if (result.newReplies == 0) {
+                                            "已检查 ${result.checkedThreads} 个帖子，没有新回复。"
+                                        } else {
+                                            "${result.changedThreads} 个帖子共有 ${result.newReplies} 条新回复。"
+                                        }
                                     }
                                 },
                             )
@@ -163,22 +188,20 @@ fun SavedThreadsRoute(
                                 leadingIcon = { Icon(Icons.Outlined.FileUpload, null) },
                                 enabled = entries.isNotEmpty(),
                                 onClick = {
-                                    menuExpanded = false
-                                    exportLauncher.launch("TiebaPure-${System.currentTimeMillis()}.tiebapurebackup")
+                                    openPicker {
+                                        exportLauncher.launch("TiebaPure-${System.currentTimeMillis()}.tiebapurebackup")
+                                    }
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("导入备份") },
                                 leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
                                 onClick = {
-                                    menuExpanded = false
-                                    importLauncher.launch(
-                                        arrayOf(
-                                            SAVED_THREAD_BACKUP_MIME_TYPE,
-                                            "application/zip",
-                                            "application/octet-stream",
-                                        ),
-                                    )
+                                    openPicker {
+                                        importLauncher.launch(
+                                            arrayOf(SAVED_THREAD_BACKUP_MIME_TYPE, "application/zip", "application/octet-stream"),
+                                        )
+                                    }
                                 },
                             )
                             DropdownMenuItem(
@@ -204,7 +227,21 @@ fun SavedThreadsRoute(
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 placeholder = { Text("搜索标题、作者或贴吧") },
             )
+            // The list and its empty state can both consume all remaining height.
+            notice?.takeUnless { library?.isFailure == true }?.let {
+                Text(
+                    it.text,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = if (it.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             when {
+                library == null -> CircularProgressIndicator(Modifier.padding(16.dp))
+                library?.isFailure == true -> {
+                    Text("无法读取本地保存。", Modifier.padding(horizontal = 16.dp))
+                    TextButton(onClick = { readAttempt++ }) { Text("重试") }
+                }
                 entries.isEmpty() -> SavedThreadsEmpty("还没有本地保存", "请在帖子页右上角点击保存图标。")
                 visible.isEmpty() -> SavedThreadsEmpty("没有匹配的帖子", "换个标题、作者或贴吧名称搜索。")
                 else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -250,7 +287,7 @@ fun SavedThreadsRoute(
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
-                            IconButton(onClick = { pendingDelete = entry }) {
+                            IconButton(onClick = { pendingDelete = entry }, enabled = !isWorking) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除本地保存")
                             }
                         }
@@ -266,22 +303,6 @@ fun SavedThreadsRoute(
                     }
                 }
             }
-            errorMessage?.let {
-                Text(
-                    it,
-                    modifier = Modifier.padding(16.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            statusMessage?.let {
-                Text(
-                    it,
-                    modifier = Modifier.padding(16.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
         }
     }
     pendingDelete?.let { entry ->
@@ -292,9 +313,9 @@ fun SavedThreadsRoute(
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
-                    scope.launch {
-                        runCatching { repository.remove(entry.threadId) }
-                            .onFailure { errorMessage = it.message ?: "删除失败。" }
+                    perform("删除失败。") {
+                        repository.remove(entry.threadId)
+                        "已删除本地保存。"
                     }
                 }) { Text("删除") }
             },
@@ -311,13 +332,9 @@ fun SavedThreadsRoute(
             confirmButton = {
                 TextButton(onClick = {
                     pendingImportUri = null
-                    scope.launch {
-                        isWorking = true
-                        errorMessage = null
-                        runCatching { repository.importBackup(uri, SavedThreadImportMode.Merge) }
-                            .onSuccess { statusMessage = "已导入 ${it.importedThreads} 个，跳过 ${it.skippedThreads} 个。" }
-                            .onFailure { errorMessage = it.message ?: "导入失败。" }
-                        isWorking = false
+                    perform("导入失败。") {
+                        val result = repository.importBackup(uri, SavedThreadImportMode.Merge)
+                        "已导入 ${result.importedThreads} 个，跳过 ${result.skippedThreads} 个。"
                     }
                 }) { Text("合并") }
             },
@@ -326,13 +343,9 @@ fun SavedThreadsRoute(
                     TextButton(onClick = { pendingImportUri = null }) { Text("取消") }
                     TextButton(onClick = {
                         pendingImportUri = null
-                        scope.launch {
-                            isWorking = true
-                            errorMessage = null
-                            runCatching { repository.importBackup(uri, SavedThreadImportMode.Replace) }
-                                .onSuccess { statusMessage = "已用备份替换为 ${it.importedThreads} 个帖子。" }
-                                .onFailure { errorMessage = it.message ?: "导入失败。" }
-                            isWorking = false
+                        perform("导入失败。") {
+                            val result = repository.importBackup(uri, SavedThreadImportMode.Replace)
+                            "已用备份替换为 ${result.importedThreads} 个帖子。"
                         }
                     }) { Text("替换", color = MaterialTheme.colorScheme.error) }
                 }
@@ -347,10 +360,9 @@ fun SavedThreadsRoute(
             confirmButton = {
                 TextButton(onClick = {
                     confirmsClear = false
-                    scope.launch {
-                        runCatching { repository.clearAll() }
-                            .onSuccess { statusMessage = "已清空本地保存。" }
-                            .onFailure { errorMessage = it.message ?: "清空失败。" }
+                    perform("清空失败。") {
+                        repository.clearAll()
+                        "已清空本地保存。"
                     }
                 }) { Text("清空", color = MaterialTheme.colorScheme.error) }
             },
@@ -360,7 +372,7 @@ fun SavedThreadsRoute(
 }
 
 @Composable
-private fun SavedThreadsEmpty(title: String, message: String) {
+private fun SavedThreadsEmpty(title: String, message: String, retry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -373,6 +385,7 @@ private fun SavedThreadsEmpty(title: String, message: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (retry != null) TextButton(onClick = retry) { Text("重试") }
     }
 }
 
@@ -432,12 +445,18 @@ fun SavedThreadDetailRoute(
     onSaveImage: ImageSaveAction?,
     modifier: Modifier = Modifier,
 ) {
-    var snapshot by remember(threadId) { mutableStateOf<SavedThreadSnapshot?>(null) }
-    var errorMessage by remember(threadId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(threadId) {
-        runCatching { repository.load(threadId) }
-            .onSuccess { snapshot = it ?: run { errorMessage = "本地保存不存在或已被删除。"; null } }
-            .onFailure { errorMessage = it.message ?: "无法读取本地保存。" }
+    var attempt by remember(threadId) { mutableStateOf(0) }
+    var snapshot by remember(repository, threadId) { mutableStateOf<SavedThreadSnapshot?>(null) }
+    var errorMessage by remember(repository, threadId, attempt) { mutableStateOf<String?>(null) }
+    LaunchedEffect(repository, threadId, attempt) {
+        try {
+            snapshot = repository.load(threadId)
+            if (snapshot == null) errorMessage = "本地保存不存在或已被删除。"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            errorMessage = error.message ?: "无法读取本地保存。"
+        }
     }
 
     when {
@@ -453,7 +472,7 @@ fun SavedThreadDetailRoute(
             onSaveImage = onSaveImage,
             modifier = modifier,
         )
-        errorMessage != null -> SavedThreadLoadError(checkNotNull(errorMessage), onBack, modifier)
+        errorMessage != null -> SavedThreadLoadError(checkNotNull(errorMessage), onBack, modifier) { attempt++ }
         else -> Column(
             modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -464,7 +483,7 @@ fun SavedThreadDetailRoute(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SavedThreadLoadError(message: String, onBack: () -> Unit, modifier: Modifier) {
+private fun SavedThreadLoadError(message: String, onBack: () -> Unit, modifier: Modifier, retry: () -> Unit) {
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -479,7 +498,7 @@ private fun SavedThreadLoadError(message: String, onBack: () -> Unit, modifier: 
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            SavedThreadsEmpty("无法打开本地保存", message)
+            SavedThreadsEmpty("无法打开本地保存", message, retry)
         }
     }
 }
@@ -498,21 +517,22 @@ private fun SavedThreadDetailScreen(
     modifier: Modifier,
 ) {
     var selectedPostId by remember(snapshot.thread.id) { mutableStateOf<ULong?>(null) }
-    val selectedPost = snapshot.posts.firstOrNull { it.post.id == selectedPostId }
-    val main = checkNotNull(snapshot.mainPost).displayPost
-    val replies = snapshot.posts.filter { it.post.id != main.id }.map(SavedThreadPostSnapshot::displayPost)
-    val page = ThreadPage(
-        thread = snapshot.thread,
-        forum = snapshot.forum,
-        mainPost = main,
-        posts = replies,
-        currentPage = 1,
-        totalPage = 1,
-        hasMore = false,
-    )
+    val selectedPost = selectedPostId?.let { id -> snapshot.posts.firstOrNull { it.post.id == id } }
+    val page = remember(snapshot) {
+        val main = checkNotNull(snapshot.mainPost).displayPost
+        ThreadPage(
+            thread = snapshot.thread,
+            forum = snapshot.forum,
+            mainPost = main,
+            posts = snapshot.posts.mapNotNull { if (it.post.id == main.id) null else it.displayPost },
+            currentPage = 1,
+            totalPage = 1,
+            hasMore = false,
+        )
+    }
     val state = ThreadUiState(
         page = page,
-        posts = replies,
+        posts = page.posts,
         sort = ThreadReplySort.Ascending,
         isInitialLoading = false,
         subposts = selectedPost?.let {

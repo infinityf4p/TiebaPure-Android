@@ -32,6 +32,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
@@ -177,6 +178,8 @@ class AppSavedThreadRepository(
     // or downloading media: readers and saves of other threads can continue.
     private val pendingSaves = mutableMapOf<Long, Job>()
     private val backup = AppSavedThreadBackupService(context, database, mediaStore)
+
+    fun observeIsSaved(threadId: Long): Flow<Boolean> = dao.observeIsSaved(threadId).distinctUntilChanged()
 
     val entries: Flow<List<SavedThreadListItem>> = dao.observeAll().map { values ->
         values.map(SavedThreadMetadata::toListItem)

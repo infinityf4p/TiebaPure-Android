@@ -163,6 +163,9 @@ abstract class SearchHistoryDao {
 
 @Dao
 abstract class SavedThreadDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM saved_threads WHERE thread_id = :threadId)")
+    abstract fun observeIsSaved(threadId: Long): Flow<Boolean>
+
     @Query(METADATA + " ORDER BY saved_at_ms DESC, thread_id DESC")
     abstract fun observeAll(): Flow<List<SavedThreadMetadata>>
 

@@ -150,6 +150,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -433,7 +434,6 @@ private fun AppNavigationHost(
 ) {
     val context = LocalContext.current
     val account by container.account.collectAsStateWithLifecycle()
-    val savedThreadEntries by container.savedThreads.entries.collectAsStateWithLifecycle(initialValue = emptyList())
     val accountSessionKey = remember(account) { sessionViewModelKey(account) }
     val scope = rememberCoroutineScope()
     val versionName = remember(context) { appVersionName(context) }
@@ -728,7 +728,9 @@ private fun AppNavigationHost(
                 var isSavingThread by remember(threadId) { mutableStateOf(false) }
                 var showsSaveMode by remember(threadId) { mutableStateOf(false) }
                 var pendingSaveSource by remember(threadId) { mutableStateOf<SavedThreadSaveSource?>(null) }
-                val isThreadSaved = savedThreadEntries.any { it.threadId == threadId }
+                val isThreadSaved by remember(container.savedThreads, threadId) {
+                    container.savedThreads.observeIsSaved(threadId).catch { emit(false) }
+                }.collectAsStateWithLifecycle(initialValue = false)
                 val initialPostId = entry.arguments?.getString("postId")?.toULongOrNull()?.takeIf { it > 0uL }
                 val initialDestination = when (entry.arguments?.getString("initialDestination")) {
                     "replies" -> ThreadInitialDestination.Replies

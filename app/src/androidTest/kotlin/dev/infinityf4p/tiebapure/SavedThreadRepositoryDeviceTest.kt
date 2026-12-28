@@ -35,30 +35,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
-class SavedThreadRepositoryDeviceTest {
-    private val user = UserSummary(7, "name", "昵称", "")
-    private val page = ThreadPage(
+abstract class SavedThreadTestFixture {
+    protected val user = UserSummary(7, "name", "昵称", "")
+    protected val page = ThreadPage(
         thread = ThreadSummary(id = 42, title = "长帖", author = user, replyCount = 1, viewCount = 1, blocks = emptyList()),
         forum = Forum(9, "测试", "测试吧"),
         mainPost = Post(11u, 42, 1, user, null, null, listOf(ContentBlock.Text("正文")), 0, 0, previewSubposts = emptyList()),
         posts = emptyList(), currentPage = 1, totalPage = 1, hasMore = false,
     )
-    private val source = SavedThreadSaveSource(page, emptyList())
+    protected val source = SavedThreadSaveSource(page, emptyList())
 
-    private inner class Pages : ThreadRepository {
-        var response: suspend () -> ThreadPage = { this@SavedThreadRepositoryDeviceTest.page }
+    protected inner class Pages : ThreadRepository {
+        var response: suspend () -> ThreadPage = { this@SavedThreadTestFixture.page }
         override suspend fun page(
             threadId: Long, page: Int, forumId: Long?, postId: ULong?, onlyThreadAuthor: Boolean,
             sort: ThreadReplySort, account: Account?,
         ) = response()
 
+        var nested: suspend (Int) -> SubpostPage = { error("No nested replies requested") }
+
         override suspend fun subposts(
             threadId: Long, postId: ULong, forumId: Long, page: Int, subpostId: ULong, account: Account?,
-        ): SubpostPage = error("No nested replies requested")
+        ): SubpostPage = nested(page)
     }
 
-    private fun withStore(
+    protected fun withStore(
         block: suspend CoroutineScope.(AppSavedThreadRepository, Pages, File) -> Unit,
     ) = runBlocking {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -79,6 +80,29 @@ class SavedThreadRepositoryDeviceTest {
             database.close()
             root.deleteRecursively()
         }
+    }
+
+    protected suspend fun savePage(store: AppSavedThreadRepository, pages: Pages, id: Long, title: String) {
+        val value = page.copy(
+            thread = page.thread.copy(id = id, title = title),
+            mainPost = checkNotNull(page.mainPost).copy(threadId = id),
+        )
+        pages.response = { value }
+        store.save(SavedThreadSaveSource(value, emptyList()))
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class SavedThreadRepositoryDeviceTest : SavedThreadTestFixture() {
+    @Test
+    fun readerQueriesOnlyTheSelectedThreadMembership() = withStore { store, _, _ ->
+        val saved = store.observeIsSaved(42)
+        assertEquals(false, saved.first())
+        store.save(source)
+        assertEquals(true, saved.first())
+        assertEquals(false, store.observeIsSaved(43).first())
+        store.remove(42)
+        assertEquals(false, saved.first())
     }
 
     @Test
@@ -203,15 +227,6 @@ class SavedThreadRepositoryDeviceTest {
         assertTrue(entry.title.startsWith("无标题的长帖"))
         assertTrue(entry.title.length <= 512)
         assertEquals(blocks, store.load(42)?.thread?.blocks)
-    }
-
-    private suspend fun savePage(store: AppSavedThreadRepository, pages: Pages, id: Long, title: String) {
-        val value = page.copy(
-            thread = page.thread.copy(id = id, title = title),
-            mainPost = checkNotNull(page.mainPost).copy(threadId = id),
-        )
-        pages.response = { value }
-        store.save(SavedThreadSaveSource(value, emptyList()))
     }
 
     @Test
