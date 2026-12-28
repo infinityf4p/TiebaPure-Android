@@ -253,7 +253,7 @@ private fun LoggedOutPanel(onLogin: () -> Unit) {
             Button(onClick = onLogin, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Icon(Icons.AutoMirrored.Outlined.Login, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("手机号验证码登录")
+                Text("登录百度账号")
             }
         }
     }

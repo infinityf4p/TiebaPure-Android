@@ -124,7 +124,7 @@ class AccountReaderRoutesTest {
         }
         rule.onNodeWithText("消息").assertDoesNotExist()
         rule.onNodeWithContentDescription("切换或管理账号").assertDoesNotExist()
-        rule.onNodeWithText("手机号验证码登录").performClick()
+        rule.onNodeWithText("登录百度账号").performClick()
         rule.runOnIdle { assertEquals(1, loginRequests) }
     }
 
