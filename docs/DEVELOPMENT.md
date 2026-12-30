@@ -8,13 +8,19 @@
 
 ## 构建与测试
 
-以下命令运行单元测试和 Release Lint，并构建应用及所有模块的设备测试包。
+提交 PR 时，CI 只构建 Debug APK，运行 Android 模块的 Debug 单元测试和纯 JVM 模块的单元测试。无需启动模拟器、登录账号或配置签名。可在本地运行同一条命令。
+
+```bash
+./gradlew test :app:assembleDebug -x testReleaseUnitTest
+```
+
+合并到 `main` 或手动运行 GitHub Actions 的 **Android CI** 时，CI 会运行完整单元测试和 Release Lint，构建应用及所有模块的设备测试包，校验并上传构建产物。
 
 ```bash
 ./gradlew test lintRelease assembleDebug assembleRelease bundleRelease assembleDebugAndroidTest
 ```
 
-CI 会编译所有模块的设备测试。在空白模拟器上执行这些用例时，先用 `adb devices` 确认测试设备，再指定序列号，避免影响日常使用的设备。
+在空白模拟器上执行设备测试时，先用 `adb devices` 确认测试设备，再指定序列号，避免影响日常使用的设备。
 
 ```bash
 ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest

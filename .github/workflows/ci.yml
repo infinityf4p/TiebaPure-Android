@@ -48,13 +48,20 @@ jobs:
           test -d "$ANDROID_SDK_ROOT/build-tools/36.0.0"
           ./gradlew --version
 
+      # 'test' includes the JVM-only modules as well as Android modules.
+      - name: Debug APK and offline unit tests
+        if: github.event_name == 'pull_request'
+        run: ./gradlew --no-daemon --stacktrace test :app:assembleDebug -x testReleaseUnitTest
+
       - name: Unit tests, release lint, APKs, AAB, and all device test APKs
+        if: github.event_name != 'pull_request'
         run: |
           ./gradlew --no-daemon --stacktrace \
             test lintRelease assembleDebug assembleRelease bundleRelease \
             assembleDebugAndroidTest
 
       - name: Verify Android release outputs
+        if: github.event_name != 'pull_request'
         run: |
           DEBUG_APK=app/build/outputs/apk/debug/app-debug.apk
           RELEASE_APK=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -93,6 +100,7 @@ jobs:
           sha256sum "$DEBUG_APK" "$RELEASE_APK" "$RELEASE_AAB" "$MAPPING" "$R8_SEEDS" > "$CHECKSUMS"
 
       - name: Upload Android build artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: TiebaPure-android-${{ github.sha }}
